@@ -139,9 +139,51 @@ function badge(grade) {
 }
 
 function syncBadge(rec) {
-  if (m.needsAttention(rec)) return h("span", { class: "badge badge-warn" }, "Needs attention");
-  if (m.isPending(rec)) return h("span", { class: "badge badge-pending" }, "Not synced yet");
+  var captions = m.captionCounts(rec);
+  if (m.needsAttention(rec) || captions.attention) return h("span", { class: "badge badge-warn" }, "Needs attention");
+  if (m.isPending(rec) || captions.pending) return h("span", { class: "badge badge-pending" }, "Not synced yet");
   return null;
+}
+
+/* A caption is being edited: a finished background sync mustn't redraw the screen under it. */
+var editingCaption = false;
+
+/*
+ * A photo's caption with an "Edit caption" link that turns into a small form.
+ * save(text) stores the new caption on the phone; it syncs later.
+ */
+function captionEditor(caption, note, save) {
+  var box = h("div", { class: "caption-edit" });
+  function show() {
+    editingCaption = false;
+    while (box.firstChild) box.removeChild(box.firstChild);
+    append(box, [
+      caption ? h("figcaption", null, caption) : null,
+      note,
+      h("button", { type: "button", class: "link caption-edit-open", onclick: edit }, caption ? "Edit caption" : "Add caption"),
+    ]);
+  }
+  function edit() {
+    editingCaption = true;
+    while (box.firstChild) box.removeChild(box.firstChild);
+    var input = h("input", { type: "text", maxlength: 300, value: caption || "", "aria-label": "Caption",
+      placeholder: "e.g. chip on the left eave" });
+    var form = h("form", { class: "caption-form" }, input,
+      h("button", { type: "submit", class: "small" }, "Save"), " ",
+      h("button", { type: "button", class: "small secondary", onclick: show }, "Cancel"));
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      editingCaption = false;
+      await save(input.value);
+      await refreshPill();
+      route();
+      syncSoon();
+    });
+    box.appendChild(form);
+    input.focus();
+  }
+  show();
+  return box;
 }
 
 /* ---- sync status pill --------------------------------------------------- */
@@ -337,7 +379,8 @@ async function pieceView(key) {
         caption: p.caption || "", alt: "Photo of " + (v.name || "piece"),
         download: navigator.onLine ? "/photos/" + Number(p.id) : null };
     }).concat(pending.map(function (p) {
-      return { src: URL.createObjectURL(p.blob), caption: "Waiting to upload", alt: "Photo waiting to upload" };
+      return { src: URL.createObjectURL(p.blob), caption: p.caption ? p.caption + " (waiting to upload)" : "Waiting to upload",
+        alt: "Photo waiting to upload" };
     }));
   }
 
@@ -376,7 +419,15 @@ async function pieceView(key) {
             } }, h("img", { src: thumb, alt: p.caption || "Photo of " + (v.name || "piece"), loading: "lazy",
               onerror: function (e) { e.target.replaceWith(h("span", { class: "photo-missing" }, "Shows when online")); } })),
             i === 0 && rec.photos.length > 1 ? h("span", { class: "badge cover-badge" }, "Cover") : null,
-            p.caption ? h("figcaption", null, p.caption) : null);
+            captionEditor(p.caption,
+              m.captionNeedsAttention(p) ? h("a", { class: "caption-note warn", href: "#/attention" },
+                p.captionError ? "Caption refused: see Needs attention" : "Caption changed elsewhere: choose in Needs attention")
+                : m.captionPending(p) ? h("span", { class: "caption-note muted" }, "Caption not synced yet") : null,
+              function (text) {
+                return db.update("items", key, function (current) {
+                  return current ? m.editPhotoCaption(current, p.id, text) : undefined;
+                });
+              }));
         }),
         pending.map(function (p, j) {
           var url = URL.createObjectURL(p.blob);
@@ -384,7 +435,12 @@ async function pieceView(key) {
             e.preventDefault();
             openViewer(viewerItems(), (rec.photos || []).length + j, e.currentTarget);
           } }, h("img", { src: url, alt: "Photo waiting to upload", onload: function () { URL.revokeObjectURL(url); } })),
-            h("figcaption", { class: p.error ? "error" : "muted" }, p.error ? p.error.message : "Waiting to upload"),
+            captionEditor(p.caption || null, null, function (text) {
+              return db.update("photos", p.key, function (current) {
+                return current ? Object.assign(current, { caption: m.cleanCaption(text) }) : undefined;
+              });
+            }),
+            h("span", { class: "caption-note " + (p.error ? "error" : "muted") }, p.error ? p.error.message : "Waiting to upload"),
             p.error ? h("button", { type: "button", class: "link", onclick: function () { retryPhoto(p.key); } }, "Try again") : null,
             p.error ? " " : null,
             h("button", { type: "button", class: "link danger", onclick: async function () {
@@ -709,8 +765,43 @@ async function attentionView() {
   var items = (await db.all("items")).filter(m.needsAttention);
   var extras = (await db.all("extras")).filter(m.needsAttention);
   var photos = (await db.all("photos")).filter(function (p) { return p.error; });
+  var allItems = await db.all("items");
   var itemNames = {};
-  (await db.all("items")).forEach(function (r) { itemNames[r.key] = r.local.name; });
+  allItems.forEach(function (r) { itemNames[r.key] = r.local.name; });
+
+  function captionCard(rec, photo) {
+    var title = "Caption of a photo of " + (rec.local.name || "(no name)");
+    var thumb = h("img", { class: "upload-preview", src: "/photos/" + Number(photo.id) + "/thumb", alt: "" });
+    async function store(fn) {
+      await db.update("items", rec.key, function (current) { return current ? fn(current) : undefined; });
+      await refreshPill();
+      syncSoon();
+      route();
+    }
+    if (photo.captionError) {
+      return h("div", { class: "card caption-attention" }, h("h2", null, title), thumb,
+        h("p", { class: "flash flash-error" }, photo.captionError.message),
+        h("p", null, "This phone's caption: ", h("strong", null, displayValue("caption", photo.caption))),
+        h("button", { type: "button", class: "danger", onclick: function () {
+          store(function (current) { return m.resolveCaption(current, photo.id, "theirs"); });
+        } }, "Discard my caption"));
+    }
+    var name = "cap-" + rec.key + "-" + photo.id;
+    var form = h("form", { class: "card caption-attention" }, h("h2", null, title), thumb,
+      h("p", { class: "muted" }, "Changed on this phone and somewhere else. Which caption should it have?"),
+      h("fieldset", { class: "conflict" }, h("legend", null, "Caption"),
+        h("label", { class: "check" }, h("input", { type: "radio", name: name, value: "mine", checked: true }),
+          " This phone: ", h("strong", null, displayValue("caption", photo.captionConflict.mine))),
+        h("label", { class: "check" }, h("input", { type: "radio", name: name, value: "theirs" }),
+          " Other device: ", h("strong", null, displayValue("caption", photo.captionConflict.theirs)))),
+      h("button", { type: "submit" }, "Save my choice"));
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var choice = form.elements[name].value;
+      store(function (current) { return m.resolveCaption(current, photo.id, choice); });
+    });
+    return form;
+  }
 
   function conflictForm(rec, store, title) {
     var form = h("form", { class: "card" },
@@ -798,6 +889,11 @@ async function attentionView() {
         await db.del("photos", p.key); await refreshPill(); route();
       } }, "Remove this photo")));
   });
+  allItems.forEach(function (r) {
+    (r.photos || []).filter(m.captionNeedsAttention).forEach(function (p) {
+      parts.push(captionCard(r, p));
+    });
+  });
   return [h("h1", null, "Needs attention"),
     parts.length ? parts : h("p", { class: "card" }, "Nothing needs attention. Everything on this phone can sync."),
     h("p", null, h("a", { href: "#/" }, "Back to my collection"))];
@@ -829,7 +925,7 @@ async function route(options) {
   var params = new URLSearchParams(qIndex === -1 ? "" : hash.slice(qIndex + 1));
   var parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   if (background && shownHash === location.hash) {
-    if (FORM_PATH.test(path.replace(/^\//, ""))) return;
+    if (FORM_PATH.test(path.replace(/^\//, "")) || editingCaption) return;
     var active = document.activeElement;
     if (active && root.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
   }

@@ -538,16 +538,16 @@ class MySQLRepository:
         return row
 
     def add_photo(self, item_id: int, filename: str, original_name: str | None,
-                  client_uuid: str | None = None) -> int | None:
+                  client_uuid: str | None = None, caption: str | None = None) -> int | None:
         with self._write() as cur:
             cur.execute("SELECT id FROM items WHERE id = %s FOR UPDATE", (item_id,))
             if cur.fetchone() is None:
                 return None
             # New photos go last; the item row lock keeps two uploads from taking the same place.
             cur.execute(
-                "INSERT INTO item_photos (item_id, filename, original_name, client_uuid, sort_order) "
-                "SELECT %s, %s, %s, %s, COALESCE(MAX(sort_order) + 1, 0) FROM item_photos WHERE item_id = %s",
-                (item_id, filename, original_name, client_uuid, item_id),
+                "INSERT INTO item_photos (item_id, filename, original_name, client_uuid, caption, sort_order) "
+                "SELECT %s, %s, %s, %s, %s, COALESCE(MAX(sort_order) + 1, 0) FROM item_photos WHERE item_id = %s",
+                (item_id, filename, original_name, client_uuid, caption, item_id),
             )
             return int(cur.lastrowid)
 
@@ -562,6 +562,29 @@ class MySQLRepository:
     def set_photo_caption(self, photo_id: int, caption: str | None) -> dict[str, Any] | None:
         """Set or clear a photo's caption. Returns the photo row, or None if it doesn't exist."""
         return self._set_caption("item_photos", photo_id, caption)
+
+    def change_photo_caption(self, photo_id: int, base: str | None,
+                             caption: str | None) -> tuple[str, dict[str, Any] | None]:
+        """Set a photo's caption only if it is still `base` (what the phone started from).
+
+        Returns ("ok", row) when changed or already equal to `caption`,
+        ("conflict", row) when it was changed to something else meanwhile, and
+        ("missing", None) when the photo no longer exists. The check runs under
+        the row lock, so it cannot race another writer.
+        """
+        with self._write() as cur:
+            cur.execute("SELECT * FROM item_photos WHERE id = %s FOR UPDATE", (photo_id,))
+            row = cur.fetchone()
+            if row is None:
+                return "missing", None
+            if row["caption"] == caption:
+                return "ok", row
+            if row["caption"] != base:
+                return "conflict", row
+            cur.execute("UPDATE item_photos SET caption = %s WHERE id = %s", (caption, photo_id))
+        row["caption"] = caption
+        log.info("Changed caption of photo id=%s from the phone", photo_id)
+        return "ok", row
 
     def _reorder(self, parent_table: str, photo_table: str, parent_column: str, parent_id: int,
                  photo_ids: list[int]) -> bool:

@@ -297,3 +297,12 @@ form.uploader.drop-target { border-color: var(--accent); background: #fbf6ef; }
 .place-tree ul { padding-left: 1.25rem; border-left: 1px solid var(--line); margin-left: .35rem; }
 .place-tree li { padding: .3rem 0 0; }
 .breadcrumbs { font-size: .9rem; margin-bottom: .5rem; color: var(--muted); overflow-wrap: anywhere; }
+
+/* Phone app: caption editing on photos. */
+.caption-edit { margin-top: .3rem; font-size: .85rem; }
+.caption-edit figcaption { margin: 0 0 .15rem; }
+.caption-note { display: block; font-size: .8rem; }
+.caption-note.warn { color: #6b4f0d; }
+.caption-form { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.caption-form input { flex: 1 1 100%; min-width: 0; }
+.caption-attention .upload-preview { display: block; margin-bottom: .5rem; }

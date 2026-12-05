@@ -34,6 +34,7 @@ from .validation import (
     ITEM_COLUMNS,
     PLACE_FIELDS,
     STORAGE_COLUMNS,
+    parse_caption,
     parse_extra_form,
     parse_item_form,
     parse_positive_int,
@@ -385,10 +386,14 @@ def patch_extra(item_id: int, extra_id: int) -> Any:
 @api_login_required
 def upload_photo(item_id: int) -> Any:
     client_uuid = _client_uuid(request.form.get("client_uuid"))
+    # Optional: a caption written on the phone before the photo was uploaded.
+    caption, caption_error = parse_caption(request.form.get("caption"))
+    if caption_error:
+        return _error(422, caption_error)
     repo = _repo()
     existing = repo.get_photo_by_client_uuid(client_uuid)
-    if existing:
-        return _ok({"photo": {"id": existing["id"], "client_uuid": client_uuid}, "created": False})
+    if existing:  # a retried upload: the phone sends any newer caption separately
+        return _ok({"photo": _photo_json(existing), "created": False})
     upload = request.files.get("photo")
     if upload is None or not upload.filename:
         raise SyncError("Attach the photo as the 'photo' field.")
@@ -401,7 +406,8 @@ def upload_photo(item_id: int) -> Any:
     except photos.PhotoError as exc:
         return _error(422, str(exc))
     try:
-        photo_id = repo.add_photo(item_id, filename, photos.clean_original_name(upload.filename), client_uuid)
+        photo_id = repo.add_photo(item_id, filename, photos.clean_original_name(upload.filename), client_uuid,
+                                  caption)
     except Exception as exc:
         photos.delete_photo_file(upload_dir, filename)
         from .repository import _is_duplicate_key
@@ -409,9 +415,39 @@ def upload_photo(item_id: int) -> Any:
         if _is_duplicate_key(exc):  # a retry raced this request
             again = repo.get_photo_by_client_uuid(client_uuid)
             if again:
-                return _ok({"photo": {"id": again["id"], "client_uuid": client_uuid}, "created": False})
+                return _ok({"photo": _photo_json(again), "created": False})
         raise
     if photo_id is None:
         photos.delete_photo_file(upload_dir, filename)
         return _error(404, "That piece no longer exists.")
-    return _ok({"photo": {"id": photo_id, "client_uuid": client_uuid}, "created": True}, 201)
+    return _ok({"photo": {"id": photo_id, "client_uuid": client_uuid, "caption": caption}, "created": True}, 201)
+
+
+def _photo_json(row: dict[str, Any]) -> dict[str, Any]:
+    return {"id": row["id"], "client_uuid": row.get("client_uuid"), "caption": row.get("caption")}
+
+
+@api.patch("/photos/<int:photo_id>")
+@api_login_required
+def patch_photo_caption(photo_id: int) -> Any:
+    """Change a photo's caption from the phone: {"base": caption it started from, "caption": new}.
+
+    Applied only if the caption is still `base` (or already the new one);
+    otherwise 409 with the caption the server has, for the person to choose.
+    """
+    body = _json_body()
+    if "base" not in body or "caption" not in body:
+        raise SyncError('Send "base" and "caption".')
+    for key in ("base", "caption"):
+        if body[key] is not None and not isinstance(body[key], str):
+            raise SyncError(f'"{key}" must be a string or null.')
+    caption, error = parse_caption(body["caption"])
+    if error:
+        return _error(422, error, errors={"caption": error})
+    base, _ = parse_caption(body["base"])  # same normal form as what is stored ("" -> null)
+    status, row = _repo().change_photo_caption(photo_id, base, caption)
+    if status == "missing":
+        return _error(404, "That photo no longer exists.")
+    if status == "conflict":
+        return _error(409, "This caption was also changed somewhere else.", photo=_photo_json(row))
+    return _ok({"photo": _photo_json(row)})
