@@ -39,6 +39,7 @@ async function runSync() {
     await pushItems();
     await pushExtras();
     await pushPhotos();
+    await pushCaptions();
     await pullSnapshot();
     await pullCatalog();
     await db.setMeta("lastSync", Date.now());
@@ -153,18 +154,41 @@ async function pushPhotos() {
     if (itemId == null) continue;
     var form = new FormData();
     form.append("client_uuid", p.client_uuid);
+    if (p.caption) form.append("caption", p.caption);
     form.append("photo", p.blob, p.name || "photo.jpg");
     var res = await api.call("POST", "/items/" + itemId + "/photos", form);
     if (res.status === 200 || res.status === 201) {
       var photo = res.data.photo;
+      // Re-read the waiting photo: its caption may have been edited while the upload ran.
+      var latest = (await db.get("photos", p.key)) || p;
       await settle("items", p.itemKey, function (item) {
         item.photos = (item.photos || []).filter(function (x) { return x.id !== photo.id; });
-        item.photos.push({ id: photo.id, client_uuid: p.client_uuid });
+        item.photos.push(m.uploadedPhotoEntry(Object.assign({ client_uuid: p.client_uuid }, photo), latest.caption));
         return item;
       });
       await db.del("photos", p.key);
     } else {
       await settle("photos", p.key, function (current) { return Object.assign(current, { error: validationError(res) }); });
+    }
+  }
+}
+
+/* Send captions edited on the phone, one photo at a time. */
+async function pushCaptions() {
+  var items = await db.all("items");
+  for (var i = 0; i < items.length; i++) {
+    var rec = items[i];
+    var waiting = (rec.photos || []).filter(m.captionPending);
+    for (var j = 0; j < waiting.length; j++) {
+      var photoId = waiting[j].id;
+      var payload = m.captionPayload(waiting[j]);
+      var res = await api.call("PATCH", "/photos/" + Number(photoId), payload);
+      await settle("items", rec.key, function (current) {
+        if (res.status === 200) return m.afterCaptionSaved(current, photoId, payload.caption, res.data.photo);
+        if (res.status === 409) return m.afterCaptionConflict(current, photoId, res.data.photo);
+        if (res.status === 404) return m.dropPhoto(current, photoId); // deleted elsewhere: nothing to caption
+        return m.afterCaptionError(current, photoId, (res.data && res.data.error) || "The server refused this caption.");
+      });
     }
   }
 }
@@ -177,8 +201,11 @@ async function pullSnapshot() {
   await db.setMeta("places", res.data.places || []);
   // Read, merge and write in one transaction so an edit saved meanwhile isn't overwritten.
   var merged = await db.mergeAll("items", function (items) {
+    var photosBefore = {};
+    items.forEach(function (rec) { if (rec.id != null) photosBefore[rec.id] = rec.photos; });
     return m.mergeSnapshot(items, rows, m.ITEM_FIELDS, "", function (row) {
-      return { photos: row.photos, scans: row.scans || [] };
+      // Keep captions edited on the phone and not yet sent.
+      return { photos: m.mergePhotoCaptions(photosBefore[row.id], row.photos), scans: row.scans || [] };
     });
   });
   var removed = {};
@@ -238,6 +265,11 @@ export async function countPending() {
     photos.filter(function (p) { return !p.error; }).length;
   var attention = items.filter(m.needsAttention).length + extras.filter(m.needsAttention).length +
     photos.filter(function (p) { return p.error; }).length;
+  items.forEach(function (rec) { // captions count one each, on their own
+    var c = m.captionCounts(rec);
+    pending += c.pending;
+    attention += c.attention;
+  });
   // Logging out warns about everything not yet on the server, including items needing attention.
   await db.setMeta("pendingCount", pending + attention);
   return { pending: pending, attention: attention };

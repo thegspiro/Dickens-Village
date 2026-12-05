@@ -294,14 +294,25 @@ class FakeRepository:
         return self.photos.get(photo_id)
 
     def add_photo(self, item_id: int, filename: str, original_name: str | None,
-                  client_uuid: str | None = None) -> int | None:
+                  client_uuid: str | None = None, caption: str | None = None) -> int | None:
         if item_id not in self.items:
             return None
         new_id = next(self._ids)
         self.photos[new_id] = {"id": new_id, "item_id": item_id, "filename": filename,
                                "original_name": original_name, "client_uuid": client_uuid,
-                               "sort_order": len(self.list_photos(item_id)), "caption": None}
+                               "sort_order": len(self.list_photos(item_id)), "caption": caption}
         return new_id
+
+    def change_photo_caption(self, photo_id, base, caption):
+        photo = self.photos.get(photo_id)
+        if photo is None:
+            return "missing", None
+        if photo.get("caption") == caption:
+            return "ok", dict(photo)
+        if photo.get("caption") != base:
+            return "conflict", dict(photo)
+        photo["caption"] = caption
+        return "ok", dict(photo)
 
     def list_scans(self, item_id: int) -> list[dict[str, Any]]:
         return [dict(s) for s in self.scans.values() if s["item_id"] == item_id]

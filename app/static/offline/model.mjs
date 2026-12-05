@@ -456,3 +456,150 @@ export function catalogFill(entry) {
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
+
+/*
+ * Photo captions edited on the phone. Each entry of a piece's `photos` is
+ * { id, client_uuid, caption } as the server sent it; while an edit is
+ * waiting it also has captionBase (the caption the edit started from), and
+ * captionConflict { mine, theirs } or captionError { message } when the server
+ * refused it. Captions sync on their own and never hold up the piece's fields.
+ */
+
+function sameCaption(a, b) {
+  return (a || null) === (b || null);
+}
+
+/* The canonical form the server stores: one line, spaces collapsed, blank -> null. */
+export function cleanCaption(text) {
+  var value = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  return value || null;
+}
+
+export function captionPending(photo) {
+  return Object.prototype.hasOwnProperty.call(photo, "captionBase") && !photo.captionConflict && !photo.captionError;
+}
+
+export function captionNeedsAttention(photo) {
+  return Boolean(photo.captionConflict || photo.captionError);
+}
+
+export function captionCounts(rec) {
+  var counts = { pending: 0, attention: 0 };
+  (rec.photos || []).forEach(function (p) {
+    if (captionNeedsAttention(p)) counts.attention++;
+    else if (captionPending(p)) counts.pending++;
+  });
+  return counts;
+}
+
+function withPhoto(rec, photoId, fn) {
+  var next = clone(rec);
+  next.photos = (next.photos || []).map(function (p) { return p.id === photoId ? fn(p) : p; });
+  return next;
+}
+
+/* The person changed a photo's caption on the phone. */
+export function editPhotoCaption(rec, photoId, text) {
+  var caption = cleanCaption(text);
+  return withPhoto(rec, photoId, function (p) {
+    var base = Object.prototype.hasOwnProperty.call(p, "captionBase") ? p.captionBase : (p.caption || null);
+    p.caption = caption;
+    delete p.captionConflict;
+    delete p.captionError;
+    if (sameCaption(caption, base)) delete p.captionBase; // back to what the server has: nothing to send
+    else p.captionBase = base;
+    return p;
+  });
+}
+
+/* What to send for one photo's waiting caption. */
+export function captionPayload(photo) {
+  return { base: photo.captionBase == null ? null : photo.captionBase, caption: photo.caption == null ? null : photo.caption };
+}
+
+/* The server saved `sent` (the caption in the request). */
+export function afterCaptionSaved(rec, photoId, sent, serverPhoto) {
+  return withPhoto(rec, photoId, function (p) {
+    if (sameCaption(p.caption, sent)) {
+      p.caption = serverPhoto.caption == null ? null : serverPhoto.caption;
+      delete p.captionBase;
+    } else {
+      p.captionBase = serverPhoto.caption == null ? null : serverPhoto.caption; // edited again meanwhile: send that next
+    }
+    return p;
+  });
+}
+
+/* The caption was changed somewhere else too; the person chooses. */
+export function afterCaptionConflict(rec, photoId, serverPhoto) {
+  return withPhoto(rec, photoId, function (p) {
+    p.captionConflict = { mine: p.caption == null ? null : p.caption, theirs: serverPhoto.caption == null ? null : serverPhoto.caption };
+    return p;
+  });
+}
+
+export function afterCaptionError(rec, photoId, message) {
+  return withPhoto(rec, photoId, function (p) { p.captionError = { message: message }; return p; });
+}
+
+/* "mine": send the phone's caption over theirs; "theirs": take the other device's. */
+export function resolveCaption(rec, photoId, choice) {
+  return withPhoto(rec, photoId, function (p) {
+    var theirs = p.captionConflict ? p.captionConflict.theirs : p.captionBase;
+    delete p.captionConflict;
+    delete p.captionError;
+    if (choice === "theirs") {
+      p.caption = theirs == null ? null : theirs;
+      delete p.captionBase;
+    } else {
+      p.captionBase = theirs == null ? null : theirs;
+      if (sameCaption(p.caption, p.captionBase)) delete p.captionBase;
+    }
+    return p;
+  });
+}
+
+/* The photo is gone on the server: its waiting caption can't be saved. */
+export function dropPhoto(rec, photoId) {
+  var next = clone(rec);
+  next.photos = (next.photos || []).filter(function (p) { return p.id !== photoId; });
+  return next;
+}
+
+/*
+ * A fresh list of a piece's photos from the server, keeping captions edited
+ * on the phone and not yet sent (and their conflicts). Photos the server no
+ * longer has are dropped, with any waiting caption.
+ */
+export function mergePhotoCaptions(localPhotos, serverPhotos) {
+  var local = {};
+  (localPhotos || []).forEach(function (p) { local[p.id] = p; });
+  return (serverPhotos || []).map(function (sp) {
+    var mine = local[sp.id];
+    var out = { id: sp.id, client_uuid: sp.client_uuid || null, caption: sp.caption == null ? null : sp.caption };
+    if (mine && Object.prototype.hasOwnProperty.call(mine, "captionBase")) {
+      out.caption = mine.caption == null ? null : mine.caption;
+      out.captionBase = mine.captionBase;
+      if (sameCaption(out.caption, sp.caption)) delete out.captionBase; // the server has it now
+    }
+    if (mine && mine.captionConflict && out.captionBase !== undefined) out.captionConflict = mine.captionConflict;
+    if (mine && mine.captionError && out.captionBase !== undefined) out.captionError = mine.captionError;
+    return out;
+  });
+}
+
+/*
+ * A photo uploaded from the phone: the entry to add to its piece. The server
+ * answers with the caption it stored; for a retried upload that can be an
+ * older one, so the phone's caption is then kept as an edit to send.
+ */
+export function uploadedPhotoEntry(serverPhoto, phoneCaption) {
+  var entry = { id: serverPhoto.id, client_uuid: serverPhoto.client_uuid || null,
+    caption: serverPhoto.caption == null ? null : serverPhoto.caption };
+  var wanted = cleanCaption(phoneCaption);
+  if (!sameCaption(wanted, entry.caption)) {
+    entry.captionBase = entry.caption;
+    entry.caption = wanted;
+  }
+  return entry;
+}
