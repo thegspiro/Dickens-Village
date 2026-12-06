@@ -380,3 +380,70 @@ test("catalog search keeps a village's lists and the lists for every village", (
   assert.deepEqual(m.searchCatalog(entries, "56.", 15, "dickens").map((e) => e.id), [3, 2]);
   assert.deepEqual(m.searchCatalog(entries, "56.").map((e) => e.id).sort(), [1, 2, 3]);
 });
+
+// ---- photo captions edited on the phone ----
+const withPhotos = (...photos) => ({ key: "s-7", id: 7, photos });
+
+test("editing a caption records what it started from, once", () => {
+  let rec = withPhotos({ id: 1, client_uuid: null, caption: "Front" });
+  rec = m.editPhotoCaption(rec, 1, "  Front,   lamp lit ");
+  rec = m.editPhotoCaption(rec, 1, "Front, lamp lit, snow");
+  assert.deepEqual(rec.photos[0], { id: 1, client_uuid: null, caption: "Front, lamp lit, snow", captionBase: "Front" });
+  assert.deepEqual(m.captionCounts(rec), { pending: 1, attention: 0 });
+  assert.deepEqual(m.captionPayload(rec.photos[0]), { base: "Front", caption: "Front, lamp lit, snow" });
+  // changing it back means nothing to send
+  rec = m.editPhotoCaption(rec, 1, "Front ");
+  assert.equal("captionBase" in rec.photos[0], false);
+  assert.deepEqual(m.captionCounts(rec), { pending: 0, attention: 0 });
+});
+
+test("clearing a caption sends null", () => {
+  const rec = m.editPhotoCaption(withPhotos({ id: 1, caption: "Front" }), 1, "   ");
+  assert.deepEqual(m.captionPayload(rec.photos[0]), { base: "Front", caption: null });
+});
+
+test("a saved caption takes the server's form, unless edited again meanwhile", () => {
+  let rec = m.editPhotoCaption(withPhotos({ id: 1, caption: null }), 1, "Front");
+  const saved = m.afterCaptionSaved(rec, 1, "Front", { id: 1, caption: "Front" });
+  assert.deepEqual(saved.photos[0], { id: 1, caption: "Front" });
+  rec = m.editPhotoCaption(rec, 1, "Back");   // typed again while the request was out
+  const later = m.afterCaptionSaved(rec, 1, "Front", { id: 1, caption: "Front" });
+  assert.deepEqual(later.photos[0], { id: 1, caption: "Back", captionBase: "Front" });
+});
+
+test("a conflict needs attention and either choice resolves it", () => {
+  let rec = m.editPhotoCaption(withPhotos({ id: 1, caption: null }), 1, "Mine");
+  rec = m.afterCaptionConflict(rec, 1, { id: 1, caption: "Theirs" });
+  assert.deepEqual(m.captionCounts(rec), { pending: 0, attention: 1 });
+  assert.deepEqual(rec.photos[0].captionConflict, { mine: "Mine", theirs: "Theirs" });
+  const keepMine = m.resolveCaption(rec, 1, "mine");
+  assert.deepEqual(m.captionPayload(keepMine.photos[0]), { base: "Theirs", caption: "Mine" });
+  assert.deepEqual(m.captionCounts(keepMine), { pending: 1, attention: 0 });
+  const takeTheirs = m.resolveCaption(rec, 1, "theirs");
+  assert.deepEqual(takeTheirs.photos[0], { id: 1, caption: "Theirs" });
+});
+
+test("a snapshot keeps waiting captions and drops photos deleted elsewhere", () => {
+  const local = [
+    { id: 1, caption: "Mine", captionBase: null },
+    { id: 2, caption: "Old" },
+    { id: 3, caption: "Gone soon", captionBase: "x" },
+  ];
+  const server = [{ id: 1, client_uuid: null, caption: null }, { id: 2, client_uuid: null, caption: "Changed elsewhere" },
+    { id: 4, client_uuid: "u", caption: "New" }];
+  assert.deepEqual(m.mergePhotoCaptions(local, server), [
+    { id: 1, client_uuid: null, caption: "Mine", captionBase: null },
+    { id: 2, client_uuid: null, caption: "Changed elsewhere" },
+    { id: 4, client_uuid: "u", caption: "New" },
+  ]);
+  // once the server has the phone's caption, nothing is left to send
+  assert.deepEqual(m.mergePhotoCaptions(local, [{ id: 1, caption: "Mine" }]), [{ id: 1, client_uuid: null, caption: "Mine" }]);
+});
+
+test("an uploaded photo's entry keeps a caption the retried upload didn't store", () => {
+  assert.deepEqual(m.uploadedPhotoEntry({ id: 9, client_uuid: "u", caption: "Back" }, " Back "),
+    { id: 9, client_uuid: "u", caption: "Back" });
+  assert.deepEqual(m.uploadedPhotoEntry({ id: 9, client_uuid: "u", caption: "Back" }, "Back, snow"),
+    { id: 9, client_uuid: "u", caption: "Back, snow", captionBase: "Back" });
+  assert.deepEqual(m.uploadedPhotoEntry({ id: 9, client_uuid: "u" }, ""), { id: 9, client_uuid: "u", caption: null });
+});

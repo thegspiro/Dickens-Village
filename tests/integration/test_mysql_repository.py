@@ -1133,3 +1133,17 @@ def test_currency_column_summary_and_value_sort(repo):
     # at 1.38, CA$120 is about US$87, so the US$100 piece is worth more
     assert order(usd_cad_rate=Decimal("1.38")) == ["USD piece", "CAD piece"]
     assert repo.snapshot()["items"][0]["currency"] in ("USD", "CAD")
+
+
+def test_change_photo_caption_only_from_the_expected_base(repo):
+    item_id = repo.create_item(item(name="Captions from the phone"))
+    photo = repo.add_photo(item_id, "d1" * 16 + ".jpg", None, None, "First")
+    assert repo.get_photo(photo)["caption"] == "First"
+    status, row = repo.change_photo_caption(photo, "First", "Second")
+    assert (status, row["caption"]) == ("ok", "Second")
+    status, row = repo.change_photo_caption(photo, "First", "Third")  # someone changed it meanwhile
+    assert (status, row["caption"]) == ("conflict", "Second")
+    assert repo.get_photo(photo)["caption"] == "Second"
+    assert repo.change_photo_caption(photo, "First", "Second")[0] == "ok"  # already that: a retried request
+    assert repo.change_photo_caption(photo, "Second", None)[1]["caption"] is None
+    assert repo.change_photo_caption(999_999, None, "x") == ("missing", None)

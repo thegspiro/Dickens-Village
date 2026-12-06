@@ -91,7 +91,7 @@ def test_offline_add_edit_photo_then_sync_with_merge_and_conflict(phone, make_co
     page.click('button:has-text("Add extra")')
     expect(page.locator(".badge-pending", has_text="Not synced yet")).to_be_visible()
     page.set_input_files('input[aria-label="Choose photos"]', str(images["house-red.jpg"]))
-    expect(page.locator("figcaption", has_text="Waiting to upload")).to_be_visible()
+    expect(page.locator(".caption-note", has_text="Waiting to upload")).to_be_visible()
 
     # edit two existing pieces
     for item_id, field, value in ((church, "#f-storage_place_id", str(tub[7])), (abbey, "#f-notes", "Window cracked")):
@@ -558,7 +558,7 @@ def test_phone_shrinks_photos_before_storing_them(phone, tag, tmp_path):
     go_offline(ctx, page)
     page.goto(f"/app#/piece/s-{item_id}")
     page.set_input_files('input[aria-label="Choose photos"]', str(big))
-    expect(page.locator("figcaption", has_text="Waiting to upload")).to_be_visible()
+    expect(page.locator(".caption-note", has_text="Waiting to upload")).to_be_visible()
     stored = page.evaluate(STORED_PHOTOS)
     assert [(p["width"], p["height"], p["type"], p["name"]) for p in stored] == [(1500, 2000, "image/jpeg", "camera.jpg")]
     back_online(ctx, page)
