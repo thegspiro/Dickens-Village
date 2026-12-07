@@ -92,3 +92,23 @@ def test_inventory_escapes_what_was_typed(logged_in):
     body = logged_in.get("/inventory").get_data(as_text=True)
     assert "<script>alert(1)</script>" not in body and "&lt;script&gt;" in body
     assert "<b>bold</b>" not in body and "A &amp; B" in body
+
+
+def test_a_place_from_another_village_is_dropped(logged_in, fake_repo):
+    garage = add_place(fake_repo, "Garage")
+    temple = add_place(fake_repo, "Temple shelf", village="holy-land")
+    add(logged_in, name="Bakery", storage_place_id=str(garage))
+    add(logged_in, name="Church", village="holy-land")
+    # the village was switched while the old village's place was still selected
+    body = logged_in.get(f"/inventory?village=holy-land&place={garage}").get_data(as_text=True)
+    assert rows(body) == ["Church"] and "stored in" not in body
+    assert rows(logged_in.get("/inventory?place=999").get_data(as_text=True)) == ["Bakery"]
+    # a place from either village still counts when showing all villages
+    every = logged_in.get(f"/inventory?village=all&place={temple}").get_data(as_text=True)
+    assert rows(every) == [] and "stored in Temple shelf" in every
+    assert rows(logged_in.get(f"/inventory?village=all&place={garage}").get_data(as_text=True)) == ["Bakery"]
+
+
+def test_retirement_year_shows_without_an_introduction_year(logged_in):
+    add(logged_in, name="Bakery", year_retired="1999")
+    assert "?–1999" in logged_in.get("/inventory").get_data(as_text=True)

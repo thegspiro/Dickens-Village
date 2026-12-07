@@ -66,7 +66,7 @@
         <strong>{{ item.name }}</strong>
         <br><span class="muted">{{ CATEGORIES.get(item.category, item.category) }}{% if item.item_number %} · Item {{ item.item_number }}{% endif %}{% if all_villages %} · {{ village_name(item.village) }}{% endif %}</span>
         {% if item.series %}<br>{{ item.series }}{% endif %}
-        {% if item.year_introduced %}<br><span class="muted">{{ item.year_introduced }}{% if item.year_retired %}–{{ item.year_retired }}{% endif %}</span>{% endif %}
+        {% if item.year_introduced or item.year_retired %}<br><span class="muted">{{ item.year_introduced or '?' }}{% if item.year_retired %}–{{ item.year_retired }}{% endif %}</span>{% endif %}
       </td>
       <td>
         {{ condition_badge(item.condition_grade) }}
@@ -77,7 +77,7 @@
       <td>
         {% if item.purchase_date or item.purchased_from or paid.text %}
         {% if item.purchase_date %}<span class="line">{{ item.purchase_date | nicedate }}</span>{% endif %}
-        {% if item.purchased_from %}<span class="line">from {{ item.purchased_from }}</span>{% endif %}
+        {% if item.purchased_from %}<span class="line seller">from {{ item.purchased_from }}</span>{% endif %}
         {% if paid.text %}<span class="line">Paid {{ paid.text }}{% if paid.original %} <span class="muted">({{ paid.original }})</span>{% endif %}</span>{% endif %}
         {% else %}<span class="muted">—</span>{% endif %}
       </td>

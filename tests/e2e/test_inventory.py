@@ -41,3 +41,18 @@ def test_inventory_prints_cleanly(desk, tag, images):
     assert row.evaluate("el => getComputedStyle(el).breakInside") == "avoid"
     assert page.pdf(format="Letter")[:4] == b"%PDF"
     assert errors == []  # includes Content-Security-Policy violations
+
+
+def test_long_seller_name_never_pushes_values_off_the_page(desk, tag):
+    ctx, page, errors = desk
+    seller = "Estate auction " + "x" * 120 + " and " + "Long name " * 6
+    add_piece(page, f"Long seller {tag}", estimated_value="777", purchased_from=seller[:200])
+    page.goto("/inventory")
+    page.emulate_media(media="print")
+    page.set_viewport_size({"width": 816, "height": 1056})  # US Letter at 96 dpi
+    value = page.locator("table.inventory tbody tr", has_text=f"Long seller {tag}").locator("td.num")
+    expect(value).to_have_text("$777.00")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 816
+    box = value.bounding_box()
+    assert box["x"] + box["width"] <= 816
+    assert errors == []

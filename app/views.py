@@ -1294,7 +1294,10 @@ def inventory() -> Any:
     village_arg = args.get("village", "")
     all_villages = village_arg == "all"
     village = None if all_villages else (parse_village(village_arg) or current_village())
+    place_options = _place_tree().options(village=village)  # every village's places for "all"
     place = parse_positive_int(args.get("place"))
+    if place not in {value for value, _ in place_options}:
+        place = None  # a place from another village (the village was just switched) or one that's gone
     filters: dict[str, Any] = {
         "village": village,
         "category": args.get("category") if args.get("category") in CATEGORIES else None,
@@ -1307,7 +1310,6 @@ def inventory() -> Any:
     settings = money_settings()
     totals = {field: money.total(items, field, settings) for field in ("estimated_value", "price_paid")}
     valued = sum(1 for item in items if item.get("estimated_value") is not None)
-    place_options = _place_tree().options(village=village)  # every village's places for "all"
     return render_template(
         "inventory.html", items=items, totals=totals, valued=valued, filters=filters,
         all_villages=all_villages, village=village, place_options=place_options,
