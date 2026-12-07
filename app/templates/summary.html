@@ -47,6 +47,12 @@
 </div>
 <p class="muted">Totals only include pieces where a price or value has been entered. They are in {{ CURRENCIES[money_settings().currency] }}{% if money_settings().usd_cad_rate %}, converting at 1 USD = {{ money_settings().usd_cad_rate.normalize() }} CAD{% endif %}{% if money_overall.total_paid.unconverted or money_overall.total_value.unconverted %}; amounts after “+” are in another currency and need an exchange rate (<a href="{{ url_for('main.settings_page') }}">Settings</a>){% endif %}.</p>
 
+<section class="card" id="inventory">
+  <h2>Insurance inventory</h2>
+  <p><a href="{{ url_for('main.inventory') }}">Open a printable inventory</a>
+    <span class="muted">every piece with its photo, condition, box, storage place, purchase and estimated value, with totals; print it or save it as a PDF for your insurer</span></p>
+</section>
+
 <section class="card" id="export">
   <h2>Download your collection</h2>
   <ul class="links">

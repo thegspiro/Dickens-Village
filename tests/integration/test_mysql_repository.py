@@ -251,6 +251,18 @@ def test_all_sorts_and_pagination(repo):
     assert len(rows) == 3
 
 
+def test_unpaged_list_for_the_inventory(repo):
+    for n in range(PAGE_SIZE + 3):
+        repo.create_item(item(name=f"Piece {n:03d}", **({"estimated_value": str(n)} if n % 2 else {})))
+    rows, total = repo.list_items(filters(), page_size=None)
+    assert total == PAGE_SIZE + 3 and len(rows) == PAGE_SIZE + 3
+    assert rows[0]["name"] == "Piece 000" and "cover_photo_id" in rows[0]
+    valued = {**filters(), "valued_only": True}
+    rows, total = repo.list_items(valued, page_size=None)
+    assert total == len(rows) == (PAGE_SIZE + 3) // 2
+    assert all(r["estimated_value"] is not None for r in rows)
+
+
 def test_extras_counts_and_filters(repo):
     a = repo.create_item(item(name="A"))
     repo.create_item(item(name="B"))

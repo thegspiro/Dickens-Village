@@ -306,3 +306,29 @@ form.uploader.drop-target { border-color: var(--accent); background: #fbf6ef; }
 .caption-form { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
 .caption-form input { flex: 1 1 100%; min-width: 0; }
 .caption-attention .upload-preview { display: block; margin-bottom: .5rem; }
+
+/* Insurance inventory (templates/inventory.html): readable on screen, tidy on paper. */
+.inventory-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
+.inventory-head h1 { margin-bottom: .25rem; }
+.inventory-totals { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; margin: .75rem 0; }
+.inventory-totals dt { font-weight: bold; }
+.inventory-totals dd { margin: 0; }
+.inventory-note { font-size: .85rem; }
+table.inventory td { vertical-align: top; }
+table.inventory .line { display: block; }
+table.inventory .seller { overflow-wrap: anywhere; }
+.inventory-photo img { width: 120px; height: 90px; object-fit: contain; background: #f3efe8; border: 1px solid var(--line); border-radius: 4px; }
+@media (max-width: 720px) { .inventory-photo img { width: 72px; height: 54px; } }
+@media print {
+  @page { margin: 1.5cm; }
+  html, body { background: #fff; color: #000; }
+  .site-header, .no-print, .flash { display: none !important; }
+  main { max-width: none; padding: 0; }
+  table.inventory { font-size: 9.5pt; width: 100%; }
+  table.inventory thead { display: table-header-group; }
+  table.inventory tr { break-inside: avoid; page-break-inside: avoid; }
+  .inventory-photo img { width: 1.2in; height: .9in; border: none; }
+  table.inventory .line:not(.seller), table.inventory td.num { white-space: nowrap; }
+  .badge { border: 1px solid #000; background: none; color: #000; }
+  a { color: #000; text-decoration: none; }
+}

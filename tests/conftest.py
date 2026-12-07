@@ -64,8 +64,10 @@ class FakeRepository:
             by_id[photo_id]["sort_order"] = position
         return True
 
-    def list_items(self, filters: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    def list_items(self, filters: dict[str, Any], page_size: int | None = 50) -> tuple[list[dict[str, Any]], int]:
         rows = [self._with_counts(i) for i in self.items.values()]
+        if filters.get("valued_only"):
+            rows = [r for r in rows if r.get("estimated_value") is not None]
         if filters.get("village"):
             rows = [r for r in rows if r.get("village", "dickens") == filters["village"]]
         if filters.get("q"):
