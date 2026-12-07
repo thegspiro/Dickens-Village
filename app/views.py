@@ -41,6 +41,7 @@ from .auth import (
 )
 from .repository import PAGE_SIZE, DuplicatePlace, VersionConflict
 from .validation import (
+    CATEGORIES,
     DEFAULT_VILLAGE,
     ITEM_BOOL_FIELDS,
     ITEM_COLUMNS,
@@ -1282,6 +1283,36 @@ def place_delete(place_id: int) -> Any:
     flash(f"Deleted “{place['name']}”.", "success")
     parent = place.get("parent_id")
     return redirect(url_for("main.place_detail", place_id=parent) if parent else url_for("main.storage"))
+
+
+@bp.get("/inventory")
+@login_required
+def inventory() -> Any:
+    """A printable inventory for insurance: every piece with its photo, details,
+    condition, storage and values, with totals. Optional filters narrow it."""
+    args = request.args
+    village_arg = args.get("village", "")
+    all_villages = village_arg == "all"
+    village = None if all_villages else (parse_village(village_arg) or current_village())
+    place = parse_positive_int(args.get("place"))
+    filters: dict[str, Any] = {
+        "village": village,
+        "category": args.get("category") if args.get("category") in CATEGORIES else None,
+        "place": place,
+        "valued_only": args.get("valued") == "1",
+        "sort": "name",
+        "page": 1,
+    }
+    items, _ = repo().list_items(filters, page_size=None)
+    settings = money_settings()
+    totals = {field: money.total(items, field, settings) for field in ("estimated_value", "price_paid")}
+    valued = sum(1 for item in items if item.get("estimated_value") is not None)
+    place_options = _place_tree().options(village=village)  # every village's places for "all"
+    return render_template(
+        "inventory.html", items=items, totals=totals, valued=valued, filters=filters,
+        all_villages=all_villages, village=village, place_options=place_options,
+        prepared_on=dt.date.today(),
+    )
 
 
 @bp.get("/summary")
