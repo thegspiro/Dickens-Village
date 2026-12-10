@@ -27,7 +27,7 @@ pytestmark = pytest.mark.integration
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 TABLES = ("item_scans", "item_photos", "item_links", "item_extras", "items", "catalog_photos", "catalog_items",
-          "storage_places", "site_settings")
+          "storage_places", "site_settings", "tags")
 CATALOG_DIR = Path(__file__).resolve().parents[2] / "data" / "catalog"
 
 
@@ -104,6 +104,10 @@ def test_migrations_are_idempotent_and_reversible(db_config, migrated):
         for m in migrations:
             migrate._execute_all(conn, migrate.split_statements(m.up_path.read_text()))
         conn.commit()
+        assert migrate.migrate_down(conn, migrations) == "0012_tags"
+        with conn.cursor() as cur:
+            cur.execute("SHOW TABLES LIKE 'tags'")
+            assert cur.fetchone() is None
         assert migrate.migrate_down(conn, migrations) == "0011_currency"
         with conn.cursor() as cur:
             cur.execute("SHOW TABLES LIKE 'site_settings'")
@@ -161,7 +165,7 @@ def test_migrations_are_idempotent_and_reversible(db_config, migrated):
         assert migrate.migrate_up(conn, migrations) == [
             "0001_initial", "0002_catalog", "0003_catalog_photos", "0004_measurements", "0005_sync",
             "0006_item_scans", "0007_photo_order_captions", "0008_catalog_listed", "0009_storage_places",
-            "0010_villages", "0011_currency"]
+            "0010_villages", "0011_currency", "0012_tags"]
         # The guarded ALTERs in 0002 must be harmless when run a second time.
         for m in migrations:
             migrate._execute_all(conn, migrate.split_statements(m.up_path.read_text()))
@@ -556,6 +560,7 @@ def test_photo_order_backfill_numbers_old_photos_and_keeps_a_chosen_order(db_con
     target = by_version["0007_photo_order_captions"]
     conn = connect(db_config)
     try:
+        assert migrate.migrate_down(conn, list(by_version.values())) == "0012_tags"
         assert migrate.migrate_down(conn, list(by_version.values())) == "0011_currency"
         assert migrate.migrate_down(conn, list(by_version.values())) == "0010_villages"
         assert migrate.migrate_down(conn, list(by_version.values())) == "0009_storage_places"
@@ -573,7 +578,7 @@ def test_photo_order_backfill_numbers_old_photos_and_keeps_a_chosen_order(db_con
         conn.commit()
         assert migrate.migrate_up(conn, list(by_version.values())) == ["0007_photo_order_captions",
                                                                        "0008_catalog_listed", "0009_storage_places",
-                                                                       "0010_villages", "0011_currency"]
+                                                                       "0010_villages", "0011_currency", "0012_tags"]
 
         def order(item_id):
             with conn.cursor() as cur:
@@ -713,7 +718,7 @@ def test_export_data_reads_everything_consistently(db_config, repo):
     repo.set_photo_caption(photo, "Front")
     repo.add_scan(building, "f" * 32 + ".glb", "scan.glb", 99)
     data = repo.export_data()
-    assert {"items", "extras", "links", "photos", "scans", "catalog_photos", "places"} == set(data)
+    assert {"items", "extras", "links", "photos", "scans", "catalog_photos", "places", "tags"} == set(data)
     names = {r["id"]: r["name"] for r in data["items"]}
     assert names[building] == "Export building" and "catalog_item_number" in data["items"][0]
     assert {"building_id": building, "item_id": figure} in data["links"]
@@ -803,6 +808,7 @@ def test_storage_places_migration_turns_old_values_into_places(db_config, migrat
     by_version = {m.version: m for m in migrations}
     conn = connect(db_config)
     try:
+        assert migrate.migrate_down(conn, migrations) == "0012_tags"
         assert migrate.migrate_down(conn, migrations) == "0011_currency"
         assert migrate.migrate_down(conn, migrations) == "0010_villages"
         assert migrate.migrate_down(conn, migrations) == "0009_storage_places"
@@ -816,7 +822,7 @@ def test_storage_places_migration_turns_old_values_into_places(db_config, migrat
             ("location only", "Basement", None, None),
             ("nowhere", None, None, None),
         ])
-        assert migrate.migrate_up(conn, migrations) == ["0009_storage_places", "0010_villages", "0011_currency"]
+        assert migrate.migrate_up(conn, migrations) == ["0009_storage_places", "0010_villages", "0011_currency", "0012_tags"]
         repo = MySQLRepository(conn)
         from app.places import PlaceTree
 
@@ -847,6 +853,7 @@ def test_storage_places_migration_turns_old_values_into_places(db_config, migrat
         assert repo.get_item(ids["full"])["storage_place_id"] == rows[ids["tray alone"]]["storage_place_id"]
 
         # Rolling back leaves Location / Tub / Tray as the app last kept them.
+        assert migrate.migrate_down(conn, migrations) == "0012_tags"
         assert migrate.migrate_down(conn, migrations) == "0011_currency"
         assert migrate.migrate_down(conn, migrations) == "0010_villages"
         assert migrate.migrate_down(conn, migrations) == "0009_storage_places"
@@ -854,7 +861,7 @@ def test_storage_places_migration_turns_old_values_into_places(db_config, migrat
             cur.execute("SELECT storage_location, storage_tub, storage_tray FROM items WHERE id = %s", (ids["full"],))
             # the place's name; "Tray" is its type
             assert cur.fetchone() == {"storage_location": "Z", "storage_tub": None, "storage_tray": None}
-        assert migrate.migrate_up(conn, migrations) == ["0009_storage_places", "0010_villages", "0011_currency"]
+        assert migrate.migrate_up(conn, migrations) == ["0009_storage_places", "0010_villages", "0011_currency", "0012_tags"]
     finally:
         migrate.migrate_up(conn, migrations)  # back to the latest schema even if an assertion failed
         _truncate_all(conn)
@@ -985,13 +992,14 @@ def test_villages_migration_keeps_existing_rows_in_dickens_village(db_config, mi
     migrations = migrate.discover(MIGRATIONS)
     conn = connect(db_config)
     try:
+        assert migrate.migrate_down(conn, migrations) == "0012_tags"
         assert migrate.migrate_down(conn, migrations) == "0011_currency"
         assert migrate.migrate_down(conn, migrations) == "0010_villages"
         ids = _legacy_items(conn, [("before villages", "Attic", "3", None)])
         with conn.cursor() as cur:
             cur.execute("INSERT INTO storage_places (parent_id, name, kind) VALUES (NULL, 'Garage', NULL)")
         conn.commit()
-        assert migrate.migrate_up(conn, migrations) == ["0010_villages", "0011_currency"]
+        assert migrate.migrate_up(conn, migrations) == ["0010_villages", "0011_currency", "0012_tags"]
         repo = MySQLRepository(conn)
         assert repo.get_item(ids["before villages"])["village"] == "dickens"
         assert {p["village"] for p in repo.list_places()} == {"dickens"}
@@ -1002,6 +1010,7 @@ def test_villages_migration_keeps_existing_rows_in_dickens_village(db_config, mi
         with pytest.raises(DuplicatePlace):
             _place_in(repo, "garage", "holy-land")
         # ...which is what stops a rollback until one is renamed.
+        assert migrate.migrate_down(conn, migrations) == "0012_tags"
         assert migrate.migrate_down(conn, migrations) == "0011_currency"
         with pytest.raises(pymysql.err.IntegrityError):
             migrate.migrate_down(conn, migrations)
@@ -1012,7 +1021,7 @@ def test_villages_migration_keeps_existing_rows_in_dickens_village(db_config, mi
             cur.execute("UPDATE storage_places SET name = 'Garage 2' WHERE village = 'holy-land'")
         conn.commit()
         assert migrate.migrate_down(conn, migrations) == "0010_villages"
-        assert migrate.migrate_up(conn, migrations) == ["0010_villages", "0011_currency"]
+        assert migrate.migrate_up(conn, migrations) == ["0010_villages", "0011_currency", "0012_tags"]
     finally:
         migrate.migrate_up(conn, migrations)
         _truncate_all(conn)
@@ -1147,3 +1156,59 @@ def test_change_photo_caption_only_from_the_expected_base(repo):
     assert repo.change_photo_caption(photo, "First", "Second")[0] == "ok"  # already that: a retried request
     assert repo.change_photo_caption(photo, "Second", None)[1]["caption"] is None
     assert repo.change_photo_caption(999_999, None, "x") == ("missing", None)
+
+
+# -- tags (0012) ---------------------------------------------------------------------
+
+
+def test_tags_attach_move_and_survive_deletes(repo):
+    item_id = repo.create_item(item(name="Tagged"))
+    extra_id = repo.add_extra(item_id, parse_extra_form({"description": "Cord"})[0])
+    shelf = _place(repo, "Shelf")
+    (item_code,) = repo.create_tags(1, "item", item_id)
+    (extra_code,) = repo.create_tags(1, "extra", extra_id)
+    (place_code,) = repo.create_tags(1, "place", shelf)
+    blanks = repo.create_tags(3)
+    assert len(set(blanks)) == 3 and repo.create_tags(1, "item", 999_999) is None
+
+    row = repo.get_tag(item_code)
+    assert (row["item_id"], row["item_name"]) == (item_id, "Tagged")
+    row = repo.get_tag(extra_code)
+    assert (row["extra_id"], row["extra_description"], row["extra_item_id"], row["extra_item_name"]) == (
+        extra_id, "Cord", item_id, "Tagged")
+    assert [t["code"] for t in repo.tags_for("place", shelf)] == [place_code]
+    assert [t["code"] for t in repo.get_tags([place_code, "K7Q2XM9P", item_code])] == [place_code, item_code]
+    rows, total = repo.list_tags(blank_only=True)
+    assert {t["code"] for t in rows} == set(blanks) and total == 3
+    rows, total = repo.list_tags(limit=2, offset=4)
+    assert [t["code"] for t in rows] == [extra_code, item_code] and total == 6  # newest first
+
+    # moving a tag takes it off what it was on
+    assert repo.attach_tag(item_code, "place", shelf) == "ok"
+    row = repo.get_tag(item_code)
+    assert (row["item_id"], row["place_id"]) == (None, shelf)
+    assert repo.attach_tag("K7Q2XM9P", "place", shelf) == "missing_tag"
+    assert repo.attach_tag(blanks[0], "item", 999_999) == "missing_target"
+    assert repo.attach_tag(blanks[0], "item", item_id) == "ok"
+    assert repo.set_tag_note(blanks[0], "Foam") and repo.get_tag(blanks[0])["note"] == "Foam"
+    assert repo.detach_tag(blanks[1]) and not repo.detach_tag("K7Q2XM9P")
+
+    # deleting what a tag is on keeps the tag, blank
+    repo.delete_item(item_id)
+    for code in (blanks[0], extra_code):
+        row = repo.get_tag(code)
+        assert (row["item_id"], row["extra_id"], row["place_id"]) == (None, None, None), code
+    assert repo.delete_tag(place_code) is True
+    assert repo.get_tag(place_code) is None
+    assert repo.delete_tag(place_code) is False
+    assert {t["code"] for t in repo.export_data()["tags"]} == {item_code, extra_code, *blanks}
+
+
+def test_tag_codes_are_unique_and_a_clash_draws_again(repo, monkeypatch):
+    from app import tags as tag_rules
+
+    (first,) = repo.create_tags(1)
+    draws = iter([first, first, "ABCDEFGH"])
+    monkeypatch.setattr(tag_rules, "new_code", lambda: next(draws))
+    assert repo.create_tags(1) == ["ABCDEFGH"]
+    assert repo.get_tag(first.lower()) is None  # codes compare exactly (ascii_bin)

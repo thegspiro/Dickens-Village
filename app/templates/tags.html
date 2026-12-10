@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Tags{% endblock %}
+{% block content %}
+<h1>Tags <span class="muted">({{ total }})</span></h1>
+<p class="muted">QR labels and NFC tags. Each one opens the piece, extra or place it's on. Add a tag from a piece's or place's page, or make blank tags here to print ahead and attach later.</p>
+<section class="card">
+  <h2>Make blank tags</h2>
+  <form method="post" action="{{ url_for('main.tag_new') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="count">How many</label>
+    <div class="inline-fields">
+      <input id="count" name="count" type="number" min="1" max="{{ max_blank }}" value="10" inputmode="numeric">
+      <button type="submit">Make and print</button>
+    </div>
+    <span class="hint">Stick them on, then attach each one from the piece's page (type its code) or by scanning it.</span>
+  </form>
+</section>
+<p>
+  {% if blank_only %}<a href="{{ url_for('main.tag_list') }}">Show all tags</a>{% else %}<a href="{{ url_for('main.tag_list', blank='1') }}">Show blank tags only</a>{% endif %}
+  {% if blank_only and tags %} · <a href="{{ url_for('main.labels', codes=tags | map(attribute='code') | join(',')) }}">Print these {{ tags | length }} labels</a>{% endif %}
+</p>
+{% if tags %}
+<div class="table-wrap">
+<table class="responsive">
+  <thead><tr><th>Code</th><th>On</th><th>Note</th><th></th></tr></thead>
+  <tbody>
+  {% for t in tags %}
+    {% set lines = tag_lines(t) %}
+    <tr>
+      <td class="primary"><a class="tag-code" href="{{ url_for('main.tag_detail', code=t.code) }}">{{ t.code }}</a></td>
+      <td data-label="On">{% if tag_target_url(t) %}<a href="{{ tag_target_url(t) }}">{{ lines.title }}</a>{% if lines.detail %} <span class="muted">{{ lines.detail }}</span>{% endif %}{% else %}<span class="muted">Blank</span>{% endif %}</td>
+      <td data-label="Note">{{ t.note or '' }}</td>
+      <td class="row-actions"><a href="{{ url_for('main.labels', codes=t.code) }}">Print label</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a href="{{ page_url(page - 1) }}">‹ Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ page_url(page + 1) }}">Next ›</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}<p class="card">{{ 'No blank tags.' if blank_only else 'No tags yet.' }}</p>{% endif %}
+{% endblock %}

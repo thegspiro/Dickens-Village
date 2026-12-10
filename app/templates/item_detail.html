@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_gallery.html" import gallery %}
+{% from "_tags.html" import tags_section %}
 {% from "_macros.html" import condition_badge, storage_text, text, select, field_error, dims, place_select %}
 {% block title %}{{ item.name }}{% endblock %}
 {% block content %}
@@ -75,6 +76,8 @@
   </section>
 </div>
 
+{{ tags_section(tags, 'item', item.id) }}
+
 <section class="card" id="scans">
   <h2>3D scans {% if scans %}<span class="muted">({{ scans|length }})</span>{% endif %}</h2>
   {% for s in scans %}
@@ -117,7 +120,7 @@
     <thead><tr><th>Extra</th><th class="num">Qty</th><th>Condition</th><th>Stored</th><th>Notes</th><th></th></tr></thead>
     <tbody>
     {% for e in extras %}
-      <tr>
+      <tr id="extra-{{ e.id }}">
         <td class="primary">{{ e.description }}</td>
         <td data-label="Qty" class="num">{{ e.quantity }}</td>
         <td data-label="Condition">{{ condition_badge(e.condition_grade) }}</td>
@@ -125,6 +128,7 @@
         <td data-label="Notes">{{ e.notes or '' }}</td>
         <td class="row-actions">
           <a href="{{ url_for('main.extra_edit', item_id=item.id, extra_id=e.id) }}">Edit</a>
+          <a href="{{ url_for('main.extra_edit', item_id=item.id, extra_id=e.id) }}#tags">Tags</a>
           <form method="post" action="{{ url_for('main.extra_delete', item_id=item.id, extra_id=e.id) }}" class="inline">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="link danger">Remove</button>

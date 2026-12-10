@@ -16,6 +16,7 @@
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
   <script type="module" src="{{ url_for('static', filename='gallery.mjs') }}"></script>
   <script type="module" src="{{ url_for('static', filename='uploader.mjs') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='nfc.mjs') }}"></script>
   {% block scripts %}{% endblock %}
 </head>
 <body{% if current_user() %} data-logged-in="1"{% endif %}>
@@ -33,6 +34,7 @@
       </form>
       <a href="{{ url_for('main.item_list') }}">Collection</a>
       <a href="{{ url_for('main.storage') }}">Storage</a>
+      <a href="{{ url_for('main.tag_list') }}">Tags</a>
       <a href="{{ url_for('main.catalog_browse') }}">Catalog</a>
       <a href="{{ url_for('main.offline_app') }}">Phone app</a>
       <a href="{{ url_for('main.summary') }}">Summary</a>

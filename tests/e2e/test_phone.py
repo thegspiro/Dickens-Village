@@ -45,7 +45,7 @@ def test_installable_pwa_and_phone_layout(phone, tag, images):
     expect(card.locator("td[data-label=Storage]")).to_contain_text("Tub 2")
     assert card.bounding_box()["width"] <= 390
     # no horizontal scrolling on the main pages
-    for path in ("/items", "/storage", "/catalog?q=65005", "/summary", "/items/new"):
+    for path in ("/items", "/storage", "/tags", "/catalog?q=65005", "/summary", "/items/new"):
         page.goto(path)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), path
 
