@@ -447,3 +447,11 @@ test("an uploaded photo's entry keeps a caption the retried upload didn't store"
     { id: 9, client_uuid: "u", caption: "Back, snow", captionBase: "Back" });
   assert.deepEqual(m.uploadedPhotoEntry({ id: 9, client_uuid: "u" }, ""), { id: 9, client_uuid: "u", caption: null });
 });
+
+test("NFC write errors read as plain advice", async () => {
+  const { writeErrorText } = await import("../../app/static/nfc.mjs");
+  assert.match(writeErrorText({ name: "AbortError" }), /30 seconds/);
+  assert.match(writeErrorText({ name: "NotAllowedError" }), /Turn on NFC/);
+  assert.match(writeErrorText({ name: "Other", message: "boom" }), /boom/);
+  assert.match(writeErrorText(null), /Couldn't write/);
+});

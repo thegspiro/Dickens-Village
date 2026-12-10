@@ -34,6 +34,7 @@ class FakeRepository:
         self.catalog_photos: dict[int, dict[str, Any]] = {}
         self.scans: dict[int, dict[str, Any]] = {}
         self.places: dict[int, dict[str, Any]] = {}
+        self.tags: dict[str, dict[str, Any]] = {}
         self.settings: dict[str, str] = {"currency": "USD"}
         self._ids = itertools.count(1)
         self.closed = 0
@@ -180,9 +181,16 @@ class FakeRepository:
     def catalog_etag(self) -> str:
         return f"{len(self.catalog)}/{len(self.catalog_photos)}/{sum(self.catalog_photos)}"
 
+    def _forget_tag_target(self, column: str, ids: set[int]) -> None:
+        for tag in self.tags.values():
+            if tag.get(column) in ids:
+                tag[column] = None
+
     def delete_item(self, item_id: int) -> list[str] | None:
         if item_id not in self.items:
             return None
+        self._forget_tag_target("item_id", {item_id})
+        self._forget_tag_target("extra_id", {e["id"] for e in self.extras.values() if e["item_id"] == item_id})
         del self.items[item_id]
         self.extras = {k: v for k, v in self.extras.items() if v["item_id"] != item_id}
         self.links = {l for l in self.links if item_id not in l}
@@ -243,6 +251,7 @@ class FakeRepository:
     def delete_extra(self, item_id: int, extra_id: int) -> bool:
         if not self.get_extra(item_id, extra_id):
             return False
+        self._forget_tag_target("extra_id", {extra_id})
         del self.extras[extra_id]
         return True
 
@@ -503,6 +512,7 @@ class FakeRepository:
                 or any(e.get("storage_place_id") == place_id for e in self.extras.values()))
         if used:
             return "Only an empty place can be deleted. Move what's in it first."
+        self._forget_tag_target("place_id", {place_id})
         del self.places[place_id]
         return None
 
@@ -516,6 +526,94 @@ class FakeRepository:
                         "on_display": self.items[e["item_id"]]["on_display"]}
                        for e in self.extras.values() if e.get("storage_place_id") in ids],
         }
+
+    # -- tags ---------------------------------------------------------------------
+
+    _TAG_COLUMNS = {"item": "item_id", "extra": "extra_id", "place": "place_id"}
+
+    def _tag_row(self, tag: dict[str, Any]) -> dict[str, Any]:
+        """Same shape as MySQLRepository's tag rows (what the tag is on, joined in)."""
+        row = dict(tag)
+        item = self.items.get(tag.get("item_id"))
+        extra = self.extras.get(tag.get("extra_id"))
+        extra_item = self.items.get(extra["item_id"]) if extra else None
+        row.update(item_name=item and item["name"], item_number=item and item.get("item_number"),
+                   item_village=item and item.get("village"), item_place_id=item and item.get("storage_place_id"),
+                   extra_description=extra and extra["description"], extra_item_id=extra and extra["item_id"],
+                   extra_place_id=extra and extra.get("storage_place_id"),
+                   extra_item_name=extra_item and extra_item["name"],
+                   extra_item_place_id=extra_item and extra_item.get("storage_place_id"))
+        return row
+
+    def _target_exists(self, kind: str, target_id: int) -> bool:
+        return target_id in {"item": self.items, "extra": self.extras, "place": self.places}[kind]
+
+    def create_tags(self, count: int, kind: str | None = None, target_id: int | None = None) -> list[str] | None:
+        from app.tags import new_code
+
+        if kind and not self._target_exists(kind, target_id):
+            return None
+        codes = []
+        for _ in range(count):
+            code = new_code()
+            while code in self.tags:
+                code = new_code()
+            self.tags[code] = {"id": next(self._ids), "code": code, "item_id": None, "extra_id": None,
+                               "place_id": None, "note": None, "created_at": dt.datetime(2026, 12, 1, 9, 0)}
+            if kind:
+                self.tags[code][self._TAG_COLUMNS[kind]] = target_id
+            codes.append(code)
+        return codes
+
+    def tags_for(self, kind: str, target_id: int) -> list[dict[str, Any]]:
+        column = self._TAG_COLUMNS[kind]
+        return [self._tag_row(t) for t in sorted(self.tags.values(), key=lambda t: t["id"]) if t[column] == target_id]
+
+    def get_tag(self, code: str) -> dict[str, Any] | None:
+        tag = self.tags.get(code)
+        return self._tag_row(tag) if tag else None
+
+    def get_tags(self, codes: list[str]) -> list[dict[str, Any]]:
+        return [self._tag_row(self.tags[c]) for c in codes if c in self.tags]
+
+    def list_tags(self, blank_only: bool = False, limit: int = 500) -> list[dict[str, Any]]:
+        rows = sorted(self.tags.values(), key=lambda t: -t["id"])
+        if blank_only:
+            rows = [t for t in rows if not (t["item_id"] or t["extra_id"] or t["place_id"])]
+        return [self._tag_row(t) for t in rows[:limit]]
+
+    def attach_tag(self, code: str, kind: str, target_id: int) -> str:
+        if code not in self.tags:
+            return "missing_tag"
+        if not self._target_exists(kind, target_id):
+            return "missing_target"
+        self.tags[code].update(item_id=None, extra_id=None, place_id=None)
+        self.tags[code][self._TAG_COLUMNS[kind]] = target_id
+        return "ok"
+
+    def detach_tag(self, code: str) -> bool:
+        if code not in self.tags:
+            return False
+        self.tags[code].update(item_id=None, extra_id=None, place_id=None)
+        return True
+
+    def set_tag_note(self, code: str, note: str | None) -> bool:
+        if code not in self.tags:
+            return False
+        self.tags[code]["note"] = note
+        return True
+
+    def delete_tag(self, code: str) -> bool:
+        return self.tags.pop(code, None) is not None
+
+    def piece_choices(self) -> list[dict[str, Any]]:
+        pieces = sorted(self.items.values(), key=lambda i: (i["name"], i["id"]))
+        extras = sorted(self.extras.values(), key=lambda e: (self.items[e["item_id"]]["name"], e["description"]))
+        return ([{"kind": "item", "id": i["id"], "name": i["name"], "item_number": i.get("item_number"),
+                  "village": i.get("village")} for i in pieces]
+                + [{"kind": "extra", "id": e["id"], "item_id": e["item_id"], "description": e["description"],
+                    "item_name": self.items[e["item_id"]]["name"], "village": self.items[e["item_id"]].get("village")}
+                   for e in extras])
 
     def export_data(self) -> dict[str, list[dict[str, Any]]]:
         added = dt.datetime(2026, 11, 19, 12, 0)
@@ -533,6 +631,7 @@ class FakeRepository:
                           for p in sorted(self.catalog_photos.values(), key=lambda p: (p["catalog_id"], p["id"]))]
         return {"items": items, "extras": sorted(self.extras.values(), key=lambda e: (e["item_id"], e["id"])),
                 "places": [dict(p) for p in sorted(self.places.values(), key=lambda p: p["id"])],
+                "tags": [dict(t) for t in sorted(self.tags.values(), key=lambda t: t["id"])],
                 "links": [{"building_id": b, "item_id": i} for b, i in sorted(self.links)],
                 "photos": photos, "scans": scans, "catalog_photos": catalog_photos}
 

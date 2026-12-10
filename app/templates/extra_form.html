@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_tags.html" import tags_section %}
 {% from "_macros.html" import text, select, place_select %}
 {% block title %}Edit extra{% endblock %}
 {% block content %}
@@ -24,4 +25,5 @@
     <a href="{{ url_for('main.item_detail', item_id=item.id) }}#extras">Cancel</a>
   </form>
 </section>
+{{ tags_section(tags, 'extra', extra.id) }}
 {% endblock %}

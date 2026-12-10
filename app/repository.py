@@ -7,6 +7,7 @@ import logging
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
+from . import tags as tag_rules
 from .places import PlaceTree, legacy_path
 from .validation import DEFAULT_VILLAGE, ITEM_COLUMNS, STORAGE_COLUMNS
 
@@ -70,7 +71,25 @@ class DuplicatePlace(Exception):
 
 EXTRA_COLUMNS = ("description", "quantity", "condition_grade", "notes", "storage_place_id")
 
-_PLACE_COLUMNS = ("parent_id", "name", "kind", "is_display", "notes")  # what an edit can change
+_PLACE_COLUMNS = ("parent_id", "name", "kind", "is_display", "notes")
+# What a tag can be on: kind -> (its column in tags, the table it points at).
+TAG_TARGETS: dict[str, tuple[str, str]] = {
+    "item": ("item_id", "items"),
+    "extra": ("extra_id", "item_extras"),
+    "place": ("place_id", "storage_places"),
+}
+# A tag with what it is on, for pages and labels.
+_TAG_SELECT = (
+    "SELECT t.id, t.code, t.item_id, t.extra_id, t.place_id, t.note, t.created_at, "
+    "ti.name AS item_name, ti.item_number AS item_number, ti.village AS item_village, "
+    "ti.storage_place_id AS item_place_id, "
+    "te.description AS extra_description, te.item_id AS extra_item_id, te.storage_place_id AS extra_place_id, "
+    "tei.name AS extra_item_name, tei.storage_place_id AS extra_item_place_id "
+    "FROM tags t "
+    "LEFT JOIN items ti ON ti.id = t.item_id "
+    "LEFT JOIN item_extras te ON te.id = t.extra_id "
+    "LEFT JOIN items tei ON tei.id = te.item_id "
+)  # what an edit can change
 _NEW_PLACE_COLUMNS = ("village", *_PLACE_COLUMNS)  # a place's village is set when it is created
 
 # Fingerprint of the places table for ETags.
@@ -1016,6 +1035,111 @@ class MySQLRepository:
         self._end_read()
         return data
 
+    # -- tags (QR labels, NFC tags) ------------------------------------------------
+
+    def create_tags(self, count: int, kind: str | None = None, target_id: int | None = None) -> list[str] | None:
+        """Make `count` new tags, on a piece, extra or place (kind + target_id) or blank.
+        Returns their codes, or None if the target doesn't exist."""
+        column = TAG_TARGETS[kind][0] if kind else None
+        codes: list[str] = []
+        with self._write() as cur:
+            if kind:
+                cur.execute(f"SELECT id FROM {TAG_TARGETS[kind][1]} WHERE id = %s FOR UPDATE", (target_id,))
+                if cur.fetchone() is None:
+                    return None
+            for _ in range(count):
+                for attempt in range(5):
+                    code = tag_rules.new_code()
+                    try:
+                        if column:
+                            cur.execute(f"INSERT INTO tags (code, {column}) VALUES (%s, %s)", (code, target_id))
+                        else:
+                            cur.execute("INSERT INTO tags (code) VALUES (%s)", (code,))
+                    except Exception as exc:  # a code already in use: draw again
+                        if _is_duplicate_key(exc) and attempt < 4:
+                            continue
+                        raise
+                    codes.append(code)
+                    break
+        log.info("Created %d tag(s) on %s %s", len(codes), kind or "nothing", target_id or "")
+        return codes
+
+    def tags_for(self, kind: str, target_id: int) -> list[dict[str, Any]]:
+        column = TAG_TARGETS[kind][0]
+        rows = self._all(f"{_TAG_SELECT} WHERE t.{column} = %s ORDER BY t.id", (target_id,))
+        self._end_read()
+        return rows
+
+    def get_tag(self, code: str) -> dict[str, Any] | None:
+        row = self._one(f"{_TAG_SELECT} WHERE t.code = %s", (code,))
+        self._end_read()
+        return row
+
+    def get_tags(self, codes: list[str]) -> list[dict[str, Any]]:
+        """These tags, in the order given; codes that don't exist are left out."""
+        if not codes:
+            return []
+        rows = self._all(f"{_TAG_SELECT} WHERE t.code IN ({', '.join(['%s'] * len(codes))})", codes)
+        self._end_read()
+        by_code = {row["code"]: row for row in rows}
+        return [by_code[c] for c in codes if c in by_code]
+
+    def list_tags(self, blank_only: bool = False, limit: int = 500) -> list[dict[str, Any]]:
+        where = "WHERE t.item_id IS NULL AND t.extra_id IS NULL AND t.place_id IS NULL " if blank_only else ""
+        rows = self._all(f"{_TAG_SELECT}{where}ORDER BY t.id DESC LIMIT %s", (limit,))
+        self._end_read()
+        return rows
+
+    def attach_tag(self, code: str, kind: str, target_id: int) -> str:
+        """Put a tag on a piece, extra or place (taking it off whatever it was on).
+        Returns "ok", "missing_tag" or "missing_target"."""
+        column, table = TAG_TARGETS[kind]
+        with self._write() as cur:
+            cur.execute("SELECT id FROM tags WHERE code = %s FOR UPDATE", (code,))
+            if cur.fetchone() is None:
+                return "missing_tag"
+            cur.execute(f"SELECT id FROM {table} WHERE id = %s FOR UPDATE", (target_id,))
+            if cur.fetchone() is None:
+                return "missing_target"
+            values = {c: None for c, _ in TAG_TARGETS.values()}
+            values[column] = target_id
+            cur.execute("UPDATE tags SET item_id = %s, extra_id = %s, place_id = %s WHERE code = %s",
+                        (values["item_id"], values["extra_id"], values["place_id"], code))
+        log.info("Tag %s attached to %s %s", code, kind, target_id)
+        return "ok"
+
+    def detach_tag(self, code: str) -> bool:
+        """Make a tag blank again. False if there is no such tag."""
+        with self._write() as cur:
+            cur.execute("UPDATE tags SET item_id = NULL, extra_id = NULL, place_id = NULL WHERE code = %s", (code,))
+            cur.execute("SELECT id FROM tags WHERE code = %s", (code,))
+            found = cur.fetchone() is not None
+        if found:
+            log.info("Tag %s detached", code)
+        return found
+
+    def set_tag_note(self, code: str, note: str | None) -> bool:
+        with self._write() as cur:
+            cur.execute("UPDATE tags SET note = %s WHERE code = %s", (note, code))
+            cur.execute("SELECT id FROM tags WHERE code = %s", (code,))
+            return cur.fetchone() is not None
+
+    def delete_tag(self, code: str) -> bool:
+        with self._write() as cur:
+            cur.execute("DELETE FROM tags WHERE code = %s", (code,))
+            deleted = cur.rowcount > 0
+        if deleted:
+            log.info("Tag %s deleted", code)
+        return deleted
+
+    def piece_choices(self) -> list[dict[str, Any]]:
+        """Every piece (id, name, number, village) and its extras, for attaching a tag."""
+        pieces = self._all("SELECT id, name, item_number, village FROM items ORDER BY name, id")
+        extras = self._all("SELECT e.id, e.item_id, e.description, i.name AS item_name, i.village "
+                           "FROM item_extras e JOIN items i ON i.id = e.item_id ORDER BY i.name, e.description, e.id")
+        self._end_read()
+        return [{"kind": "item", **p} for p in pieces] + [{"kind": "extra", **e} for e in extras]
+
     # -- export ------------------------------------------------------------------
 
     def export_data(self) -> dict[str, list[dict[str, Any]]]:
@@ -1038,6 +1162,8 @@ class MySQLRepository:
                     "FROM item_scans ORDER BY item_id, id"),
                 "places": self._all(
                     "SELECT id, village, parent_id, name, kind, is_display, notes FROM storage_places ORDER BY id"),
+                "tags": self._all(
+                    "SELECT code, item_id, extra_id, place_id, note, created_at FROM tags ORDER BY id"),
                 "catalog_photos": self._all(
                     "SELECT p.id, p.catalog_id, p.filename, p.original_name, p.sort_order, p.caption, p.created_at, "
                     "c.item_number, c.name FROM catalog_photos p JOIN catalog_items c ON c.id = p.catalog_id "

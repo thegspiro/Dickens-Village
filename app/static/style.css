@@ -306,3 +306,17 @@ form.uploader.drop-target { border-color: var(--accent); background: #fbf6ef; }
 .caption-form { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
 .caption-form input { flex: 1 1 100%; min-width: 0; }
 .caption-attention .upload-preview { display: block; margin-bottom: .5rem; }
+
+/* Tags and labels */
+.tag-code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .04em; }
+.tag-list li { align-items: center; }
+.nfc { display: inline-flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: baseline; }
+.inline-fields { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.inline-fields input { flex: 1 1 10rem; width: auto; }
+.inline-fields button { margin-top: 0; }
+.inline-fields label { margin: 0; }
+.tag-attach { margin-top: .75rem; }
+.qr-preview { width: 180px; max-width: 100%; background: #fff; padding: .25rem; }
+.qr-preview svg { display: block; width: 100%; height: auto; }
+.tag-link { overflow-wrap: anywhere; font-size: .9rem; }
+.label-size .custom-size input { flex: 0 1 5rem; }

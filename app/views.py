@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
+from markupsafe import Markup
 from flask import (
     Blueprint,
     abort,
@@ -28,6 +29,7 @@ from flask import (
 )
 
 from . import catalog_match, export, money, photos, scans
+from . import tags as tag_rules
 from .catalog import list_label
 from .places import KIND_SUGGESTIONS, MAX_DEPTH, PlaceTree
 from .auth import (
@@ -39,7 +41,7 @@ from .auth import (
     safe_next_url,
     verify_credentials,
 )
-from .repository import PAGE_SIZE, DuplicatePlace, VersionConflict
+from .repository import PAGE_SIZE, TAG_TARGETS, DuplicatePlace, VersionConflict
 from .validation import (
     DEFAULT_VILLAGE,
     ITEM_BOOL_FIELDS,
@@ -545,6 +547,7 @@ def item_detail(item_id: int) -> Any:
         catalog=r.get_catalog_item(item["catalog_id"]) if item.get("catalog_id") else None,
         catalog_photos=r.list_catalog_photos(item["catalog_id"]) if item.get("catalog_id") else [],
         scans=_scans_for_page(item_id),
+        tags=r.tags_for("item", item_id),
         extra_form={},
         extra_errors={},
     )
@@ -631,6 +634,7 @@ def extra_add(item_id: int) -> Any:
                 catalog=r.get_catalog_item(item["catalog_id"]) if item.get("catalog_id") else None,
                 catalog_photos=r.list_catalog_photos(item["catalog_id"]) if item.get("catalog_id") else [],
                 scans=_scans_for_page(item_id),
+        tags=r.tags_for("item", item_id),
                 extra_form=request.form,
                 extra_errors=errors,
             ),
@@ -669,6 +673,7 @@ def extra_edit(item_id: int, extra_id: int) -> Any:
                 flash("Extra updated.", "success")
                 return redirect(url_for("main.item_detail", item_id=item_id) + "#extras")
         return render_template("extra_form.html", item=item, extra=extra, form=request.form, errors=errors,
+                               tags=repo().tags_for("extra", extra_id),
                                version=extra.get("version"), stale=stale), 409 if stale else 400
     form = {
         "description": extra["description"],
@@ -678,6 +683,7 @@ def extra_edit(item_id: int, extra_id: int) -> Any:
         "storage_place_id": str(extra["storage_place_id"]) if extra.get("storage_place_id") else "",
     }
     return render_template("extra_form.html", item=item, extra=extra, form=form, errors={},
+                           tags=repo().tags_for("extra", extra_id),
                            version=extra.get("version"))
 
 
@@ -1194,6 +1200,7 @@ def place_detail(place_id: int) -> Any:
     place = _place_or_404(place_id)
     contents = repo().place_contents(tree.descendants(place_id))
     return render_template("place_detail.html", place=place, tree=tree, contents=contents,
+                           tags=repo().tags_for("place", place_id),
                            depth=tree.depth(place_id),
                            children=[tree.by_id[c] for c in tree.children.get(place_id, [])])
 
@@ -1364,4 +1371,272 @@ def export_file(name: str) -> Any:
         response.charset = "utf-8"
     response.headers["Content-Disposition"] = f'attachment; filename="{download}"'
     response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+# -- tags (QR labels and NFC tags) -------------------------------------------------
+# A tag's QR code and NFC tag hold the same link, /t/<code>. Opening it shows
+# the piece, extra or place the tag is on; a blank tag opens its own page, where
+# it can be put on something.
+
+
+def _tag_base() -> str:
+    """The address printed in tag links: PUBLIC_BASE_URL, or the one this page was opened at."""
+    return current_app.config["DICKENS"].public_base_url or request.url_root.rstrip("/")
+
+
+@bp.app_template_global("tag_link")
+def tag_link(code: str) -> str:
+    return tag_rules.tag_url(_tag_base(), code)
+
+
+@bp.app_template_global("tag_qr")
+def tag_qr(code: str) -> Markup:
+    # segno writes the SVG itself from the link; nothing a person typed goes into it.
+    return Markup(tag_rules.qr_svg(tag_link(code)))  # noqa: S704
+
+
+def _tag_kind(tag: dict[str, Any]) -> str | None:
+    return next((kind for kind, (column, _table) in TAG_TARGETS.items() if tag.get(column)), None)
+
+
+@bp.app_template_global("tag_target_url")
+def tag_target_url(tag: dict[str, Any]) -> str | None:
+    """The page a tag opens, or None for a blank tag."""
+    if tag.get("item_id"):
+        return url_for("main.item_detail", item_id=tag["item_id"])
+    if tag.get("extra_id"):
+        return url_for("main.item_detail", item_id=tag["extra_item_id"]) + f"#extra-{tag['extra_id']}"
+    if tag.get("place_id"):
+        return url_for("main.place_detail", place_id=tag["place_id"])
+    return None
+
+
+@bp.app_template_global("tag_lines")
+def tag_lines(tag: dict[str, Any]) -> dict[str, str]:
+    """What a tag is on, in words: title, detail and where it belongs."""
+    tree = _place_tree()
+    if tag.get("item_id"):
+        return {"title": tag["item_name"] or "", "detail": f"#{tag['item_number']}" if tag.get("item_number") else "",
+                "where": tree.path_text(tag.get("item_place_id"))}
+    if tag.get("extra_id"):
+        where = tree.path_text(tag.get("extra_place_id")) or tree.path_text(tag.get("extra_item_place_id"))
+        return {"title": tag["extra_description"] or "", "detail": f"for {tag['extra_item_name']}",
+                "where": where if tag.get("extra_place_id") else (f"With the piece · {where}" if where else "")}
+    if tag.get("place_id"):
+        path = tree.path(tag["place_id"])
+        return {"title": tree.path_text(tag["place_id"], start=max(len(path) - 1, 0)),
+                "detail": tree.path_text(tag["place_id"])
+                if len(path) > 1 else "", "where": "Display spot" if path and path[-1].get("is_display") else ""}
+    return {"title": "Blank tag", "detail": "", "where": ""}
+
+
+def _tag_or_404(code: str) -> dict[str, Any]:
+    normal = tag_rules.normalize_code(code)
+    tag = repo().get_tag(normal) if normal else None
+    if tag is None:
+        abort(404, description="There is no tag with that code in this collection. "
+                               "Check the code on the label, or make a new tag.")
+    return tag
+
+
+@bp.get("/t/<code>")
+@login_required
+def tag_scan(code: str) -> Any:
+    """Where a scanned QR label or tapped NFC tag lands."""
+    tag = _tag_or_404(code)
+    target = tag_target_url(tag)
+    if target is None:
+        flash("This tag is blank. Choose what it's on.", "success")
+        return redirect(url_for("main.tag_detail", code=tag["code"]))
+    return redirect(target)
+
+
+def _back_to_target(kind: str, target_id: int) -> str:
+    if kind == "item":
+        return url_for("main.item_detail", item_id=target_id) + "#tags"
+    if kind == "place":
+        return url_for("main.place_detail", place_id=target_id) + "#tags"
+    extra = next((e for e in repo().piece_choices() if e["kind"] == "extra" and e["id"] == target_id), None)
+    if extra is None:
+        return url_for("main.tag_list")
+    return url_for("main.extra_edit", item_id=extra["item_id"], extra_id=target_id) + "#tags"
+
+
+def _target_from_form() -> tuple[str, int] | None:
+    """kind and target_id fields, or one "kind:id" value (from the tag page's picker)."""
+    kind, raw_id = request.form.get("kind", ""), request.form.get("target_id", "")
+    if not kind and ":" in request.form.get("target", ""):
+        kind, raw_id = request.form["target"].split(":", 1)
+    target_id = parse_positive_int(raw_id)
+    if kind not in TAG_TARGETS or target_id is None:
+        return None
+    return kind, target_id
+
+
+@bp.post("/tags/new")
+@login_required
+def tag_new() -> Any:
+    """Make a tag for a piece, extra or place, or (no target) a batch of blank tags."""
+    check_csrf()
+    target = _target_from_form()
+    if target is None:
+        count = parse_positive_int(request.form.get("count")) or 0
+        if not 1 <= count <= tag_rules.MAX_BLANK_TAGS:
+            flash(f"Make between 1 and {tag_rules.MAX_BLANK_TAGS} blank tags at a time.", "error")
+            return redirect(url_for("main.tag_list"))
+        codes = repo().create_tags(count) or []
+        flash(f"Made {len(codes)} blank tag{'' if len(codes) == 1 else 's'}. Print their labels below.", "success")
+        return redirect(url_for("main.labels", codes=",".join(codes)))
+    kind, target_id = target
+    codes = repo().create_tags(1, kind, target_id)
+    if codes is None:
+        abort(404)
+    flash(f"Made tag {codes[0]}.", "success")
+    return redirect(_back_to_target(kind, target_id))
+
+
+def _attach(code: str, kind: str, target_id: int) -> str | None:
+    """Put the tag on the target. Returns an error message, or None when done."""
+    tag = repo().get_tag(code)
+    if tag is None:
+        return "There is no tag with that code in this collection."
+    status = repo().attach_tag(code, kind, target_id)
+    if status == "missing_tag":
+        return "There is no tag with that code in this collection."
+    if status == "missing_target":
+        abort(404)
+    before = tag_lines(tag)["title"] if _tag_kind(tag) else None
+    moved = f" It was on “{before}” before." if before and tag_target_url(tag) else ""
+    flash(f"Tag {code} attached.{moved}", "success")
+    return None
+
+
+@bp.post("/tags/attach")
+@login_required
+def tag_attach_by_code() -> Any:
+    """Attach a tag (typed in from its label) to the piece, extra or place whose page this is."""
+    check_csrf()
+    target = _target_from_form()
+    if target is None:
+        abort(400)
+    code = tag_rules.normalize_code(request.form.get("code"))
+    error = "Type the 8-character code printed under the QR code." if code is None else _attach(code, *target)
+    if error:
+        flash(error, "error")
+    return redirect(_back_to_target(*target))
+
+
+@bp.get("/tags")
+@login_required
+def tag_list() -> Any:
+    blank_only = request.args.get("blank") == "1"
+    return render_template("tags.html", tags=repo().list_tags(blank_only=blank_only), blank_only=blank_only,
+                           max_blank=tag_rules.MAX_BLANK_TAGS)
+
+
+@bp.get("/tags/<code>")
+@login_required
+def tag_detail(code: str) -> Any:
+    tag = _tag_or_404(code)
+    if code != tag["code"]:
+        return redirect(url_for("main.tag_detail", code=tag["code"]))
+    tree = _place_tree()
+    return render_template("tag_detail.html", tag=tag, kind=_tag_kind(tag), choices=repo().piece_choices(),
+                           places=tree.options(None, None), base_from_setting=bool(
+                               current_app.config["DICKENS"].public_base_url))
+
+
+@bp.post("/tags/<code>/attach")
+@login_required
+def tag_attach(code: str) -> Any:
+    check_csrf()
+    tag = _tag_or_404(code)
+    target = _target_from_form()
+    if target is None:
+        flash("Choose a piece, extra or place.", "error")
+        return redirect(url_for("main.tag_detail", code=tag["code"]))
+    error = _attach(tag["code"], *target)
+    if error:
+        flash(error, "error")
+        return redirect(url_for("main.tag_detail", code=tag["code"]))
+    return redirect(_back_to_target(*target))
+
+
+@bp.post("/tags/<code>/detach")
+@login_required
+def tag_detach(code: str) -> Any:
+    check_csrf()
+    tag = _tag_or_404(code)
+    repo().detach_tag(tag["code"])
+    flash(f"Tag {tag['code']} is blank now. Attach it to something else, or keep it for later.", "success")
+    return redirect(url_for("main.tag_detail", code=tag["code"]))
+
+
+@bp.post("/tags/<code>/note")
+@login_required
+def tag_note(code: str) -> Any:
+    check_csrf()
+    tag = _tag_or_404(code)
+    note, error = tag_rules.parse_note(request.form.get("note"))
+    if error:
+        flash(error, "error")
+    else:
+        repo().set_tag_note(tag["code"], note)
+        flash("Note saved.", "success")
+    back = request.form.get("back", "")
+    return redirect(safe_next_url(back) if back else url_for("main.tag_detail", code=tag["code"]))
+
+
+@bp.post("/tags/<code>/delete")
+@login_required
+def tag_delete(code: str) -> Any:
+    check_csrf()
+    tag = _tag_or_404(code)
+    repo().delete_tag(tag["code"])
+    flash(f"Deleted tag {tag['code']}. Its label or NFC tag no longer opens anything.", "success")
+    return redirect(url_for("main.tag_list"))
+
+
+def _label_size() -> tag_rules.LabelSize:
+    """The chosen size: a preset ("size=2x1"), or size=custom with w and h in inches."""
+    raw = request.args.get("size", "")
+    if raw == "custom":
+        raw = f"{request.args.get('w', '').strip()}x{request.args.get('h', '').strip()}"
+    size = tag_rules.parse_label_size(raw) or tag_rules.parse_label_size(tag_rules.DEFAULT_LABEL_SIZE)
+    assert size is not None
+    return size
+
+
+@bp.get("/labels")
+@login_required
+def labels() -> Any:
+    """Labels to print, one per page, sized for a label printer such as a Rollo."""
+    codes = tag_rules.parse_codes(request.args.get("codes"))
+    if codes is None:
+        abort(404, description="No labels to print. Open a piece, extra or place and print from its Tags section.")
+    tags = repo().get_tags(codes)
+    if not tags:
+        abort(404, description="Those tags no longer exist.")
+    size = _label_size()
+    custom = size.key not in {key for key, _ in tag_rules.LABEL_PRESETS}
+    return render_template("labels.html", tags=tags, size=size, presets=tag_rules.LABEL_PRESETS, custom=custom,
+                           codes=",".join(t["code"] for t in tags),
+                           base_from_setting=bool(current_app.config["DICKENS"].public_base_url))
+
+
+@bp.get("/labels.css")
+@login_required
+def labels_css() -> Any:
+    """The page size and layout for one label size (a stylesheet, as the CSP allows no inline styles)."""
+    size = _label_size()
+    w, h = float(size.width), float(size.height)
+    short = min(w, h)
+    pad = max(round(short * 0.06, 3), 0.04)
+    qr = round((short if size.layout != "square" else short * 0.82) - 2 * pad, 3)
+    text_pt = max(min(round(short * 9, 1), 22), 5.5)
+    body = render_template("labels.css", w=w, h=h, pad=pad, qr=qr, text_pt=text_pt,
+                           small_pt=round(text_pt * 0.75, 1))
+    response = current_app.response_class(body, mimetype="text/css")
+    response.headers["Cache-Control"] = "private, max-age=3600"
     return response

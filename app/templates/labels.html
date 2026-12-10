@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Labels · Dickens Village Tracker</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('main.labels_css', size=size.key) }}">
+  <script type="module" src="{{ url_for('static', filename='labels.mjs') }}"></script>
+</head>
+<body class="labels-page">
+<main>
+  <div class="no-print">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}<p class="flash flash-{{ category }}" role="status">{{ message }}</p>{% endfor %}
+    {% endwith %}
+    <div class="title-row">
+      <h1>{{ tags | length }} label{{ '' if tags | length == 1 else 's' }} <span class="muted">· {{ size.text }}</span></h1>
+      <div class="actions">
+        <button type="button" id="print-labels">Print</button>
+        <a href="{{ request.referrer if request.referrer and request.referrer.startswith(request.host_url) else url_for('main.tag_list') }}">Back</a>
+      </div>
+    </div>
+    <form method="get" action="{{ url_for('main.labels') }}" class="card label-size">
+      <input type="hidden" name="codes" value="{{ codes }}">
+      <label for="size">Label size</label>
+      <select id="size" name="size">
+        {% for key, text in presets %}<option value="{{ key }}" {% if size.key == key %}selected{% endif %}>{{ text }}</option>{% endfor %}
+        <option value="custom" {% if custom %}selected{% endif %}>Another size…</option>
+      </select>
+      <div class="inline-fields custom-size"{% if not custom %} hidden{% endif %}>
+        <label for="w">Width (in)</label><input id="w" name="w" inputmode="decimal" maxlength="5" value="{{ size.width if custom else '' }}">
+        <label for="h">Height (in)</label><input id="h" name="h" inputmode="decimal" maxlength="5" value="{{ size.height if custom else '' }}">
+      </div>
+      <button type="submit" class="secondary">Change size</button>
+      <p class="hint">In the print dialog, choose your label printer (e.g. Rollo), set the paper size to {{ size.text }}, margins to none and scale to 100%. Each label prints on its own page.</p>
+      <p class="hint">Labels open {{ tag_link('') }}…{% if not base_from_setting %} (the address this page was opened at; set <code>PUBLIC_BASE_URL</code> to fix it){% endif %}</p>
+    </form>
+  </div>
+  <div class="sheet">
+  {% for t in tags %}
+    {% set lines = tag_lines(t) %}
+    <div class="label {{ size.layout }}">
+      <div class="qr">{{ tag_qr(t.code) }}</div>
+      <div class="text">
+        <div class="title">{{ lines.title }}</div>
+        {% if lines.detail %}<div class="detail">{{ lines.detail }}</div>{% endif %}
+        {% if lines.where %}<div class="where">{{ lines.where }}</div>{% endif %}
+        <div class="code">{{ t.code }}</div>
+      </div>
+    </div>
+  {% endfor %}
+  </div>
+</main>
+</body>
+</html>
