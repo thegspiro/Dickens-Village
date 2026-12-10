@@ -40,7 +40,7 @@
   <div class="sheet">
   {% for t in tags %}
     {% set lines = tag_lines(t) %}
-    <div class="label {{ size.layout }}">
+    <div class="label {{ layout }}">
       <div class="qr">{{ tag_qr(t.code) }}</div>
       <div class="text">
         <div class="title">{{ lines.title }}</div>

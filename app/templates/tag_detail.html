@@ -49,7 +49,7 @@
         {% for c in choices if c.kind == 'item' %}<option value="item:{{ c.id }}" {% if tag.item_id == c.id %}selected{% endif %}>{{ c.name }}{% if c.item_number %} (#{{ c.item_number }}){% endif %} · {{ village_name(c.village) }}</option>{% endfor %}
       </optgroup>
       <optgroup label="Extras">
-        {% for c in choices if c.kind == 'extra' %}<option value="extra:{{ c.id }}" {% if tag.extra_id == c.id %}selected{% endif %}>{{ c.description }} · for {{ c.item_name }}</option>{% endfor %}
+        {% for c in choices if c.kind == 'extra' %}<option value="extra:{{ c.id }}" {% if tag.extra_id == c.id %}selected{% endif %}>{{ c.description }} · for {{ c.item_name }} · {{ village_name(c.village) }}</option>{% endfor %}
       </optgroup>
       <optgroup label="Places">
         {% for pid, text in places %}<option value="place:{{ pid }}" {% if tag.place_id == pid %}selected{% endif %}>{{ text }}</option>{% endfor %}

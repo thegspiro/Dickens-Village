@@ -1178,7 +1178,10 @@ def test_tags_attach_move_and_survive_deletes(repo):
         extra_id, "Cord", item_id, "Tagged")
     assert [t["code"] for t in repo.tags_for("place", shelf)] == [place_code]
     assert [t["code"] for t in repo.get_tags([place_code, "K7Q2XM9P", item_code])] == [place_code, item_code]
-    assert {t["code"] for t in repo.list_tags(blank_only=True)} == set(blanks)
+    rows, total = repo.list_tags(blank_only=True)
+    assert {t["code"] for t in rows} == set(blanks) and total == 3
+    rows, total = repo.list_tags(limit=2, offset=4)
+    assert [t["code"] for t in rows] == [extra_code, item_code] and total == 6  # newest first
 
     # moving a tag takes it off what it was on
     assert repo.attach_tag(item_code, "place", shelf) == "ok"

@@ -1527,12 +1527,22 @@ def tag_attach_by_code() -> Any:
     return redirect(_back_to_target(*target))
 
 
+TAGS_PER_PAGE = 100
+
+
 @bp.get("/tags")
 @login_required
 def tag_list() -> Any:
     blank_only = request.args.get("blank") == "1"
-    return render_template("tags.html", tags=repo().list_tags(blank_only=blank_only), blank_only=blank_only,
-                           max_blank=tag_rules.MAX_BLANK_TAGS)
+    page = parse_positive_int(request.args.get("page")) or 1
+    tags, total = repo().list_tags(blank_only=blank_only, limit=TAGS_PER_PAGE, offset=(page - 1) * TAGS_PER_PAGE)
+    pages = max(math.ceil(total / TAGS_PER_PAGE), 1)
+
+    def page_url(number: int) -> str:
+        return url_for("main.tag_list", page=number, **({"blank": "1"} if blank_only else {}))
+
+    return render_template("tags.html", tags=tags, total=total, page=page, pages=pages, page_url=page_url,
+                           blank_only=blank_only, max_blank=tag_rules.MAX_BLANK_TAGS)
 
 
 @bp.get("/tags/<code>")
@@ -1542,8 +1552,10 @@ def tag_detail(code: str) -> Any:
     if code != tag["code"]:
         return redirect(url_for("main.tag_detail", code=tag["code"]))
     tree = _place_tree()
+    # Every village's places; the village is named so same-named places can be told apart.
+    places = [(pid, f"{text} · {village_name(tree.village_of(pid))}") for pid, text in tree.options(None, None)]
     return render_template("tag_detail.html", tag=tag, kind=_tag_kind(tag), choices=repo().piece_choices(),
-                           places=tree.options(None, None), base_from_setting=bool(
+                           places=places, base_from_setting=bool(
                                current_app.config["DICKENS"].public_base_url))
 
 
@@ -1620,7 +1632,8 @@ def labels() -> Any:
         abort(404, description="Those tags no longer exist.")
     size = _label_size()
     custom = size.key not in {key for key, _ in tag_rules.LABEL_PRESETS}
-    return render_template("labels.html", tags=tags, size=size, presets=tag_rules.LABEL_PRESETS, custom=custom,
+    return render_template("labels.html", tags=tags, size=size, layout=tag_rules.label_metrics(size).layout,
+                           presets=tag_rules.LABEL_PRESETS, custom=custom,
                            codes=",".join(t["code"] for t in tags),
                            base_from_setting=bool(current_app.config["DICKENS"].public_base_url))
 
@@ -1630,13 +1643,9 @@ def labels() -> Any:
 def labels_css() -> Any:
     """The page size and layout for one label size (a stylesheet, as the CSP allows no inline styles)."""
     size = _label_size()
-    w, h = float(size.width), float(size.height)
-    short = min(w, h)
-    pad = max(round(short * 0.06, 3), 0.04)
-    qr = round((short if size.layout != "square" else short * 0.82) - 2 * pad, 3)
-    text_pt = max(min(round(short * 9, 1), 22), 5.5)
-    body = render_template("labels.css", w=w, h=h, pad=pad, qr=qr, text_pt=text_pt,
-                           small_pt=round(text_pt * 0.75, 1))
+    m = tag_rules.label_metrics(size)
+    body = render_template("labels.css", w=float(size.width), h=float(size.height), pad=m.pad, qr=m.qr,
+                           text_pt=m.text_pt, small_pt=m.small_pt)
     response = current_app.response_class(body, mimetype="text/css")
     response.headers["Cache-Control"] = "private, max-age=3600"
     return response

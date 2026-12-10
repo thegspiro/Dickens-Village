@@ -576,11 +576,12 @@ class FakeRepository:
     def get_tags(self, codes: list[str]) -> list[dict[str, Any]]:
         return [self._tag_row(self.tags[c]) for c in codes if c in self.tags]
 
-    def list_tags(self, blank_only: bool = False, limit: int = 500) -> list[dict[str, Any]]:
+    def list_tags(self, blank_only: bool = False, limit: int = 100,
+                  offset: int = 0) -> tuple[list[dict[str, Any]], int]:
         rows = sorted(self.tags.values(), key=lambda t: -t["id"])
         if blank_only:
             rows = [t for t in rows if not (t["item_id"] or t["extra_id"] or t["place_id"])]
-        return [self._tag_row(t) for t in rows[:limit]]
+        return [self._tag_row(t) for t in rows[offset:offset + limit]], len(rows)
 
     def attach_tag(self, code: str, kind: str, target_id: int) -> str:
         if code not in self.tags:

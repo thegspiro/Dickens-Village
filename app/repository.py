@@ -1084,11 +1084,14 @@ class MySQLRepository:
         by_code = {row["code"]: row for row in rows}
         return [by_code[c] for c in codes if c in by_code]
 
-    def list_tags(self, blank_only: bool = False, limit: int = 500) -> list[dict[str, Any]]:
+    def list_tags(self, blank_only: bool = False, limit: int = 100,
+                  offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+        """A page of tags, newest first, and how many there are in all."""
         where = "WHERE t.item_id IS NULL AND t.extra_id IS NULL AND t.place_id IS NULL " if blank_only else ""
-        rows = self._all(f"{_TAG_SELECT}{where}ORDER BY t.id DESC LIMIT %s", (limit,))
+        total = self._one(f"SELECT COUNT(*) AS n FROM tags t {where}")
+        rows = self._all(f"{_TAG_SELECT}{where}ORDER BY t.id DESC LIMIT %s OFFSET %s", (limit, offset))
         self._end_read()
-        return rows
+        return rows, int(total["n"]) if total else 0
 
     def attach_tag(self, code: str, kind: str, target_id: int) -> str:
         """Put a tag on a piece, extra or place (taking it off whatever it was on).

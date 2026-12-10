@@ -43,7 +43,9 @@ def test_base_url():
     assert t.clean_base_url("https://village.example.com/") == "https://village.example.com"
     assert t.clean_base_url("http://192.168.1.5:8000") == "http://192.168.1.5:8000"
     assert t.clean_base_url("") is None and t.clean_base_url(None) is None
-    for bad in ("village.example.com", "ftp://x", "https://", "https://x/?a=1", "https://u:p@x", "javascript:alert(1)"):
+    for bad in ("village.example.com", "ftp://x", "https://", "https://x/?a=1", "https://u:p@x", "javascript:alert(1)",
+                "https://village.example.com#", "https://village.example.com?", "https://village.example.com:99999",
+                "https://village.example.com:port"):
         with pytest.raises(ValueError):
             t.clean_base_url(bad)
     assert t.tag_url("https://v.example/", "K7Q2XM9P") == "https://v.example/t/K7Q2XM9P"
@@ -66,6 +68,28 @@ def test_label_sizes():
     for bad in (None, "", "0.5x1", "9x1", "2x", "2.255x1", "-2x1", "2;x1", "1e1x1"):
         assert t.parse_label_size(bad) is None, bad
     assert all(t.parse_label_size(key) for key, _ in t.LABEL_PRESETS)
+
+
+@pytest.mark.parametrize("raw", [key for key, _ in t.LABEL_PRESETS]
+                         + ["0.75x0.75", "1x0.75", "1.25x0.75", "1.5x0.75", "1.75x1", "3x0.75", "8x0.75", "0.75x8"])
+def test_the_printed_code_always_fits(raw):
+    """The code is typed in to attach a label, so it must never be cut off."""
+    size = t.parse_label_size(raw)
+    m = t.label_metrics(size)
+    w, h = float(size.width), float(size.height)
+    assert m.qr >= min(w, h) * 0.5  # still big enough to scan
+    if m.layout == "wide":
+        assert w - 3 * m.pad - m.qr >= m.code_width
+    else:
+        assert m.code_width <= w - 2 * m.pad
+    if m.layout == "tall":
+        assert m.qr <= w - 2 * m.pad
+
+
+def test_narrow_wide_labels_keep_the_code_whole():
+    m = t.label_metrics(t.parse_label_size("1.5x1"))
+    assert m.layout == "wide" and m.qr < 0.88  # the QR code gives up some width for the code
+    assert t.label_metrics(t.parse_label_size("0.98x0.75")).layout == "square"  # no room left beside it
 
 
 def test_qr_svg_is_a_plain_svg():
@@ -200,6 +224,27 @@ def test_move_detach_note_and_delete(logged_in, fake_repo):
     assert code not in fake_repo.tags
     assert logged_in.get(f"/t/{code}").status_code == 404
     assert logged_in.post(f"/tags/{code}/delete", data={"csrf_token": csrf(logged_in)}).status_code == 404
+
+
+def test_tag_page_names_the_village_of_places_and_extras(logged_in, fake_repo):
+    dickens = add_place(fake_repo, "Garage")
+    holy = add_place(fake_repo, "Garage", village="holy-land")
+    logged_in.post("/tags/new", data={"count": "1", "csrf_token": csrf(logged_in)})
+    page = logged_in.get(f"/tags/{only_code(fake_repo)}").get_data(as_text=True)
+    assert f'<option value="place:{dickens}" >Garage · Dickens\' Village</option>' in page.replace("&#39;", "'")
+    assert f'value="place:{holy}" >Garage · Holy Land' in page
+
+
+def test_tag_list_pages(logged_in, fake_repo, monkeypatch):
+    from app import views
+
+    monkeypatch.setattr(views, "TAGS_PER_PAGE", 2)
+    logged_in.post("/tags/new", data={"count": "5", "csrf_token": csrf(logged_in)})
+    oldest = min(fake_repo.tags.values(), key=lambda row: row["id"])["code"]
+    first = logged_in.get("/tags?blank=1").get_data(as_text=True)
+    assert "Page 1 of 3" in first and oldest not in first and "/tags?page=2&amp;blank=1" in first
+    last = logged_in.get("/tags?blank=1&page=3").get_data(as_text=True)
+    assert oldest in last and "Tags <span class=\"muted\">(5)</span>" in last
 
 
 def test_tag_page_redirects_to_its_canonical_code(logged_in, fake_repo):

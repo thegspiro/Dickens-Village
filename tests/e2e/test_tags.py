@@ -89,3 +89,22 @@ def test_write_nfc_tag_and_copy_link(make_context, tag):
     assert page.evaluate("navigator.clipboard.readText()") == f"{BASE_URL}/t/{code}"
     assert page.url.endswith(f"/items/{item_id}#tags")
     assert errors == []
+
+
+def test_printed_code_is_never_cut_off(desk, tag):
+    """The code under the QR code is typed in to attach a label, so it must show in full at every size."""
+    ctx, page, errors = desk
+    page.goto("/tags")
+    page.fill("#count", "1")
+    page.click('button:has-text("Make and print")')
+    codes = page.url.split("codes=", 1)[1]
+    page.emulate_media(media="print")
+    for size in ("2.25x1.25", "2x1", "1.5x1", "1x1", "4x2", "4x6"):
+        page.goto(f"/labels?codes={codes}&size={size}")
+        fits = page.evaluate("""() => {
+          const code = document.querySelector('.label .code'), label = document.querySelector('.label');
+          const c = code.getBoundingClientRect(), l = label.getBoundingClientRect();
+          return code.scrollWidth <= code.clientWidth + 0.5 && c.right <= l.right + 0.5 && c.bottom <= l.bottom + 0.5;
+        }""")
+        assert fits, size
+    assert errors == []

@@ -70,8 +70,13 @@ def clean_base_url(raw: str | None) -> str | None:
     parts = urlsplit(value)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("must start with http:// or https:// and name a host")
-    if parts.query or parts.fragment or parts.username or parts.password:
+    # A bare "?" or "#" leaves query/fragment empty but would still end up in every link.
+    if "?" in value or "#" in value or parts.username or parts.password:
         raise ValueError("must not contain a query, fragment or login")
+    try:
+        parts.port  # noqa: B018 - urlsplit only checks the port when it is read
+    except ValueError as exc:
+        raise ValueError("has a port that isn't a number from 0 to 65535") from exc
     return value
 
 
@@ -110,6 +115,50 @@ class LabelSize:
         if self.height >= self.width * Decimal("1.3"):
             return "tall"
         return "square"
+
+
+# Width of one character of the tag code, as a share of the font size: a
+# Courier-like monospace (0.6 em) plus the 0.06 em letter spacing in labels.css,
+# with a little to spare.
+_CODE_CHAR_EM = 0.7
+_PT_PER_INCH = 72
+
+
+@dataclass(frozen=True)
+class LabelMetrics:
+    """Sizes for one label, in inches and points, for labels.css."""
+    layout: str
+    pad: float
+    qr: float
+    text_pt: float
+    small_pt: float
+
+    @property
+    def code_width(self) -> float:
+        return CODE_LENGTH * _CODE_CHAR_EM * self.small_pt / _PT_PER_INCH
+
+
+def label_metrics(size: LabelSize) -> LabelMetrics:
+    """Fit the QR code and text to a label. The printed code must always show in
+    full, since it is typed in to attach a label: on a wide label the QR code is
+    made smaller to leave room for it, and when that would shrink the QR code too
+    far the label shows only the QR code with the code under it."""
+    w, h = float(size.width), float(size.height)
+    short = min(w, h)
+    pad = max(round(short * 0.06, 3), 0.04)
+    text_pt = max(min(round(short * 9, 1), 22), 5.5)
+    small_pt = round(text_pt * 0.75, 1)
+    layout = size.layout
+    metrics = LabelMetrics(layout, pad, round(short - 2 * pad, 3), text_pt, small_pt)
+    if layout == "wide":
+        room = w - 3 * pad - metrics.code_width  # padding both sides, plus the gap
+        if room >= short * 0.6:
+            return LabelMetrics("wide", pad, round(min(metrics.qr, room), 3), text_pt, small_pt)
+        layout = "square"
+    if layout == "square":
+        qr = round(short * 0.82 - 2 * pad, 3)
+        return LabelMetrics("square", pad, qr, text_pt, small_pt)
+    return metrics
 
 
 def _fmt(value: Decimal) -> str:

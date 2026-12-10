@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Tags{% endblock %}
 {% block content %}
-<h1>Tags</h1>
+<h1>Tags <span class="muted">({{ total }})</span></h1>
 <p class="muted">QR labels and NFC tags. Each one opens the piece, extra or place it's on. Add a tag from a piece's or place's page, or make blank tags here to print ahead and attach later.</p>
 <section class="card">
   <h2>Make blank tags</h2>
@@ -17,7 +17,7 @@
 </section>
 <p>
   {% if blank_only %}<a href="{{ url_for('main.tag_list') }}">Show all tags</a>{% else %}<a href="{{ url_for('main.tag_list', blank='1') }}">Show blank tags only</a>{% endif %}
-  {% if blank_only and tags %} · <a href="{{ url_for('main.labels', codes=tags[:200] | map(attribute='code') | join(',')) }}">Print these labels</a>{% endif %}
+  {% if blank_only and tags %} · <a href="{{ url_for('main.labels', codes=tags | map(attribute='code') | join(',')) }}">Print these {{ tags | length }} labels</a>{% endif %}
 </p>
 {% if tags %}
 <div class="table-wrap">
@@ -36,5 +36,12 @@
   </tbody>
 </table>
 </div>
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if page > 1 %}<a href="{{ page_url(page - 1) }}">‹ Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ page_url(page + 1) }}">Next ›</a>{% endif %}
+</nav>
+{% endif %}
 {% else %}<p class="card">{{ 'No blank tags.' if blank_only else 'No tags yet.' }}</p>{% endif %}
 {% endblock %}
