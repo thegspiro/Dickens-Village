@@ -351,3 +351,15 @@ def test_every_table_header_has_a_name(logged_in, fake_repo):
     body = logged_in.get(f"/items/{item_id}").get_data(as_text=True)
     assert "<th></th>" not in body
     assert '<span class="visually-hidden">Actions</span>' in body
+
+
+
+def test_collection_search_finds_item_numbers_typed_without_the_dot(logged_in):
+    add_item(logged_in, name="Ashbury Inn", item_number="56.55557")
+    add_item(logged_in, name="12 Days Of Dickens' Village", item_number="56.58351")
+    add_item(logged_in, name="Bean And Son Smithy Shop", item_number="56.51209")  # digits contain 12
+    for query in ("56.55557", "55557", "5655557", "56-55557", "56 55557"):
+        body = logged_in.get("/items", query_string={"q": query}).get_data(as_text=True)
+        assert "Ashbury Inn" in body and "(1 piece)" in body, query
+    body = logged_in.get("/items", query_string={"q": "12 Days"}).get_data(as_text=True)
+    assert "(1 piece)" in body and "Smithy" not in body  # a name search never matches on numbers

@@ -183,7 +183,8 @@ async function listView(params) {
     if (cat && v.category !== cat) return false;
     if (!q) return true;
     return [v.name, v.item_number, v.series, v.storage_location, v.storage_tub, v.storage_tray]
-      .some(function (x) { return x && String(x).toLowerCase().indexOf(q) !== -1; });
+      .some(function (x) { return x && String(x).toLowerCase().indexOf(q) !== -1; })
+      || m.itemNumberMatches(v.item_number, q);
   });
   var lastSync = await db.getMeta("lastSync", null);
 

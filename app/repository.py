@@ -7,7 +7,7 @@ import logging
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
-from .validation import ITEM_COLUMNS, STORAGE_COLUMNS
+from .validation import ITEM_COLUMNS, STORAGE_COLUMNS, item_number_digits
 
 log = logging.getLogger("dickens.repository")
 
@@ -61,6 +61,11 @@ def _is_duplicate_key(exc: Exception) -> bool:
 
 class VersionConflict(Exception):
     """The row's version is not the one the caller expected: someone else saved it first."""
+
+
+# An item number with the separators people type differently removed, so a
+# search for 5658351 or 56-58351 finds 56.58351 (see validation.item_number_digits).
+_ITEM_NUMBER_DIGITS_SQL = "REPLACE(REPLACE(REPLACE(i.item_number, '.', ''), '-', ''), ' ', '')"
 
 
 def _like_escape(value: str) -> str:
@@ -119,8 +124,14 @@ class MySQLRepository:
 
         if filters.get("q"):
             like = f"%{_like_escape(filters['q'])}%"
-            where.append("(i.name LIKE %s OR i.item_number LIKE %s OR i.series LIKE %s)")
+            matches = ["i.name LIKE %s", "i.item_number LIKE %s", "i.series LIKE %s"]
             params.extend([like, like, like])
+            digits = item_number_digits(filters["q"])
+            if digits:
+                # "5658351" or "56-58351" should still find 56.58351 (as the catalog lookup does)
+                matches.append(f"{_ITEM_NUMBER_DIGITS_SQL} LIKE %s")
+                params.append(f"%{digits}%")
+            where.append(f"({' OR '.join(matches)})")
         for column in ("category", "condition_grade", *STORAGE_COLUMNS):
             if filters.get(column):
                 where.append(f"i.{column} = %s")  # column comes from a fixed tuple

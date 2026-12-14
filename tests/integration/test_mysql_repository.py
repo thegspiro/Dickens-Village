@@ -177,6 +177,18 @@ def test_search_escapes_like_wildcards(repo):
     assert repo.list_items(filters(q="_"))[1] == 0
 
 
+def test_search_finds_item_numbers_typed_without_separators(repo):
+    repo.create_item(item(name="Ashbury Inn", item_number="56.55557"))
+    repo.create_item(item(name="Typed With A Dash", item_number="56-58351"))
+    repo.create_item(item(name="Bean And Son Smithy Shop", item_number="56.51209"))
+    for q in ("56.55557", "55557", "5655557", "56-55557", "56 55557"):
+        rows, total = repo.list_items(filters(q=q))
+        assert total == 1 and rows[0]["name"] == "Ashbury Inn", q
+    assert repo.list_items(filters(q="56.58351"))[0][0]["name"] == "Typed With A Dash"
+    assert repo.list_items(filters(q="5658351"))[0][0]["name"] == "Typed With A Dash"
+    assert repo.list_items(filters(q="12 Days"))[1] == 0  # words: no match on the 12 in 5651209
+
+
 def test_injection_attempt_is_just_text(repo):
     repo.create_item(item())
     rows, total = repo.list_items(filters(q="' OR 1=1 --", storage_tub="x' OR '1'='1"))

@@ -316,6 +316,21 @@ export function fitWithin(width, height, max) {
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
+/* The digits of a search that looks like an item number ("5658351", "56-58351",
+   "56 58351"), so it finds a piece stored as "56.58351"; null for any other search,
+   so "12 Days" never matches on item numbers. Same rule as the website's list. */
+export function itemNumberDigits(query) {
+  var q = String(query || "");
+  if (!/^[\d.\-\s]+$/.test(q)) return null;
+  var digits = q.replace(/\D/g, "");
+  return digits.length >= 2 ? digits : null;
+}
+
+export function itemNumberMatches(itemNumber, query) {
+  var digits = itemNumberDigits(query);
+  return digits !== null && String(itemNumber || "").replace(/[.\- ]/g, "").indexOf(digits) !== -1;
+}
+
 /* Catalog search on the phone, ranked like the server: item numbers first. */
 export function searchCatalog(entries, query, limit) {
   var q = String(query || "").trim().toLowerCase().replace(/\s+/g, " ");

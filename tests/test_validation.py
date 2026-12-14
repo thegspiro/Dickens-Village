@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from app.validation import (
     ITEM_COLUMNS,
+    item_number_digits,
     parse_extra_form,
     parse_item_form,
     parse_list_filters,
@@ -115,3 +116,16 @@ def test_tomorrow_allowed_for_timezone_slack_but_not_later():
     later = (dt.date.today() + dt.timedelta(days=2)).isoformat()
     _, errors = parse_item_form(valid_form(condition_checked_on=later))
     assert "condition_checked_on" in errors
+
+
+def test_item_number_digits_only_for_number_shaped_searches():
+    assert item_number_digits("5658351") == "5658351"
+    assert item_number_digits("56-58351") == "5658351"
+    assert item_number_digits("56 58351") == "5658351"
+    assert item_number_digits("56.58351") == "5658351"
+    # Words mean a name search: never match on item-number digits.
+    assert item_number_digits("12 Days") is None
+    assert item_number_digits("Tub 3") is None
+    assert item_number_digits("7") is None  # one digit is too broad
+    assert item_number_digits("") is None and item_number_digits(None) is None
+    assert item_number_digits("..--") is None

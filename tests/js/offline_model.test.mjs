@@ -315,3 +315,15 @@ test("the phone's catalog search skips entries removed from the reference lists"
   ];
   assert.deepEqual(m.searchCatalog(entries, "Fezziwig").map((e) => e.id), [1, 3]);
 });
+
+test("list search: item numbers typed without the dot match, words never match on numbers", () => {
+  for (const q of ["5655557", "56-55557", "56 55557", "56.55557", "55557"]) {
+    assert.equal(m.itemNumberMatches("56.55557", q), true, q);
+  }
+  assert.equal(m.itemNumberMatches("56-58351", "5658351"), true);
+  assert.equal(m.itemNumberMatches("56.51209", "12 days"), false); // a name search
+  assert.equal(m.itemNumberMatches("56.51209", "1"), false); // one digit is too broad
+  assert.equal(m.itemNumberMatches(null, "5655557"), false);
+  assert.equal(m.itemNumberDigits("56-55557"), "5655557");
+  assert.equal(m.itemNumberDigits("tub 3"), null);
+});

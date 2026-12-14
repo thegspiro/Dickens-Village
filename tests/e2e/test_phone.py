@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 
 from playwright.sync_api import expect
 
@@ -590,3 +591,16 @@ def test_a_failed_photo_upload_can_be_tried_again(phone, tag, images):
     expect(page.locator("#sync-pill")).to_contain_text("All synced", timeout=30_000)
     assert len({i["id"]: i for i in api_snapshot(page)["items"]}[item_id]["photos"]) == 1
     assert page.evaluate(STORED_PHOTOS) == []
+
+
+def test_item_numbers_typed_without_the_dot_are_found_on_the_site_and_in_the_phone_app(phone, tag):
+    ctx, page, errors = phone
+    digits = str(uuid.uuid4().int)[:7]
+    add_piece(page, f"Numbered {tag}", item_number=f"{digits[:2]}.{digits[2:]}")
+    for query in (digits, f"{digits[:2]}-{digits[2:]}"):
+        page.goto(f"/items?q={query}")
+        expect(page.locator("tbody")).to_contain_text(f"Numbered {tag}")
+    open_app_and_sync(page)
+    page.goto(f"/app#/?q={digits}")
+    expect(page.locator(".offline-card", has_text=f"Numbered {tag}")).to_be_visible()
+    assert errors == []

@@ -16,7 +16,7 @@ from werkzeug.security import generate_password_hash
 from app import create_app
 from app.config import load_config
 from app.repository import VersionConflict
-from app.validation import STORAGE_COLUMNS
+from app.validation import STORAGE_COLUMNS, item_number_digits
 
 ADMIN_USER = "gabriel"
 ADMIN_PASSWORD = "correct horse battery staple"
@@ -65,7 +65,14 @@ class FakeRepository:
         rows = [self._with_counts(i) for i in self.items.values()]
         if filters.get("q"):
             q = filters["q"].lower()
-            rows = [r for r in rows if any(q in (r.get(k) or "").lower() for k in ("name", "item_number", "series"))]
+            digits = item_number_digits(filters["q"])
+
+            def number_matches(r: dict[str, Any]) -> bool:
+                stored = re.sub(r"[.\- ]", "", r.get("item_number") or "")
+                return bool(digits) and digits in stored
+
+            rows = [r for r in rows if number_matches(r)
+                    or any(q in (r.get(k) or "").lower() for k in ("name", "item_number", "series"))]
         for col in ("category", "condition_grade", *STORAGE_COLUMNS):
             if filters.get(col):
                 rows = [r for r in rows if r.get(col) == filters[col]]

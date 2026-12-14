@@ -301,6 +301,19 @@ def parse_id_list(raw: str | None, limit: int = 1000) -> list[int] | None:
     return [i for i in ids if i is not None]
 
 
+_ITEM_NUMBER_QUERY_RE = re.compile(r"^[\d.\-\s]+$")
+
+
+def item_number_digits(query: str | None) -> str | None:
+    """The digits of a search that looks like an item number ("5658351", "56-58351",
+    "56 58351"), so it can find a piece stored as "56.58351". None for any other
+    search, so a name search such as "12 Days" never matches on item numbers."""
+    if not query or not _ITEM_NUMBER_QUERY_RE.match(query):
+        return None
+    digits = "".join(ch for ch in query if ch.isdigit())
+    return digits if len(digits) >= 2 else None
+
+
 SORTS: dict[str, str] = {
     "name": "Name",
     "category": "Category",
