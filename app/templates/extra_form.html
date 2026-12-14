@@ -16,7 +16,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   {% if version is defined and version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
     {{ text(form, errors, 'description', 'Description', 200, required=True) }}
-    {{ text(form, errors, 'quantity', 'Quantity', 3, extra='inputmode="numeric"') }}
+    {{ text(form, errors, 'quantity', 'Quantity', 3, inputmode='numeric') }}
     {{ select(form, errors, 'condition_grade', 'Condition', CONDITIONS, blank='Not graded') }}
     {{ text(form, errors, 'notes', 'Notes', 1000) }}
     <button type="submit">Save</button>

@@ -138,7 +138,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="grid">
       <div class="wide">{{ text(extra_form, extra_errors, 'description', 'Description', 200, required=True) }}</div>
-      <div>{{ text(extra_form, extra_errors, 'quantity', 'Quantity', 3, extra='inputmode="numeric" placeholder="1"') }}</div>
+      <div>{{ text(extra_form, extra_errors, 'quantity', 'Quantity', 3, inputmode='numeric', placeholder='1') }}</div>
       <div>{{ select(extra_form, extra_errors, 'condition_grade', 'Condition', CONDITIONS, blank='Not graded') }}</div>
       <div class="wide">{{ text(extra_form, extra_errors, 'notes', 'Notes', 1000) }}</div>
     </div>

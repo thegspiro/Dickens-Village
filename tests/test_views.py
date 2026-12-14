@@ -1,3 +1,5 @@
+import re
+
 from tests.conftest import csrf, png_bytes
 
 
@@ -307,3 +309,29 @@ def test_edit_form_without_a_version_still_saves(logged_in, fake_repo):
         "category": "building", "name": "Fezziwig's Warehouse", "condition_grade": "fair",
         "csrf_token": csrf(logged_in)})
     assert resp.status_code == 302 and fake_repo.items[item_id]["condition_grade"] == "fair"
+
+
+def _input_tag(body, name):
+    match = re.search(rf'<input[^>]*\bid="{name}"[^>]*>', body)
+    assert match, f"no input #{name}"
+    return " ".join(match.group(0).split())
+
+
+def test_number_fields_ask_phones_for_a_number_keypad(logged_in, fake_repo):
+    item_id = add_item(logged_in)
+    logged_in.post(f"/items/{item_id}/extras", data={"description": "Bulb", "csrf_token": csrf(logged_in)})
+    (extra_id,) = fake_repo.extras
+    forms = {
+        "/items/new": {"year_introduced": "numeric", "year_retired": "numeric", "price_paid": "decimal",
+                       "estimated_value": "decimal", "height_in": "decimal", "width_in": "decimal",
+                       "depth_in": "decimal", "box_height_in": "decimal", "box_width_in": "decimal",
+                       "box_depth_in": "decimal"},
+        f"/items/{item_id}": {"quantity": "numeric"},
+        f"/items/{item_id}/extras/{extra_id}/edit": {"quantity": "numeric"},
+    }
+    for url, fields in forms.items():
+        body = logged_in.get(url).get_data(as_text=True)
+        assert "=&#34;" not in body, f"an attribute was escaped into its own value on {url}"
+        for name, mode in fields.items():
+            assert f'inputmode="{mode}"' in _input_tag(body, name), (url, name)
+    assert 'placeholder="1"' in _input_tag(logged_in.get(f"/items/{item_id}").get_data(as_text=True), "quantity")
