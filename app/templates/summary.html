@@ -15,15 +15,17 @@
 <div class="columns">
 <section class="card">
   <h2>By category</h2>
-  <table>
+  <table class="responsive">
     <thead><tr><th>Category</th><th class="num">Pieces</th><th class="num">Paid</th><th class="num">Est. value</th></tr></thead>
     <tbody>
     {% for r in summary.by_category %}
       <tr>
-        <td><a href="{{ url_for('main.item_list', category=r.category) }}">{{ CATEGORIES[r.category] }}</a></td>
-        <td class="num">{{ r.item_count }}</td><td class="num">{{ r.total_paid | money }}</td><td class="num">{{ r.total_value | money }}</td>
+        <td class="primary"><a href="{{ url_for('main.item_list', category=r.category) }}">{{ CATEGORIES[r.category] }}</a></td>
+        <td data-label="Pieces" class="num">{{ r.item_count }}</td>
+        <td data-label="Paid" class="num">{{ r.total_paid | money }}</td>
+        <td data-label="Est. value" class="num">{{ r.total_value | money }}</td>
       </tr>
-    {% else %}<tr><td colspan="4" class="muted">No pieces yet.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="4" class="primary muted">No pieces yet.</td></tr>{% endfor %}
     </tbody>
   </table>
 </section>

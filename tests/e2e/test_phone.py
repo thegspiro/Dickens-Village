@@ -61,6 +61,20 @@ def test_installable_pwa_and_phone_layout(phone, tag, images):
     assert errors == []
 
 
+def test_summary_fits_a_phone_with_large_totals(phone, tag):
+    # Wide money totals in every category used to push "By category" past the screen edge.
+    ctx, page, errors = phone
+    for category in ("building", "figure", "accessory"):
+        add_piece(page, f"Pricey {category} {tag}", category=category,
+                  price_paid="1234567.89", estimated_value="7654321.00")
+    page.goto("/summary")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    row = page.locator("section:has(h2:has-text('By category')) tbody tr").first
+    expect(row.locator("td[data-label='Est. value']")).to_be_visible()
+    assert row.bounding_box()["x"] + row.bounding_box()["width"] <= 390
+    assert errors == []
+
+
 def test_offline_add_edit_photo_then_sync_with_merge_and_conflict(phone, make_context, tag, images):
     ctx, page, errors = phone
     _, desk, _ = make_context()

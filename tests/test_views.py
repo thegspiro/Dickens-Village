@@ -335,3 +335,19 @@ def test_number_fields_ask_phones_for_a_number_keypad(logged_in, fake_repo):
         for name, mode in fields.items():
             assert f'inputmode="{mode}"' in _input_tag(body, name), (url, name)
     assert 'placeholder="1"' in _input_tag(logged_in.get(f"/items/{item_id}").get_data(as_text=True), "quantity")
+
+
+def test_summary_category_table_becomes_cards_on_phones(logged_in):
+    add_item(logged_in, price_paid="1234567.89")
+    body = logged_in.get("/summary").get_data(as_text=True)
+    table = body[body.index("By category"):body.index("By condition")]
+    assert '<table class="responsive">' in table
+    assert all(f'data-label="{label}"' in table for label in ("Pieces", "Paid", "Est. value"))
+
+
+def test_every_table_header_has_a_name(logged_in, fake_repo):
+    item_id = add_item(logged_in)
+    logged_in.post(f"/items/{item_id}/extras", data={"description": "Bulb", "csrf_token": csrf(logged_in)})
+    body = logged_in.get(f"/items/{item_id}").get_data(as_text=True)
+    assert "<th></th>" not in body
+    assert '<span class="visually-hidden">Actions</span>' in body

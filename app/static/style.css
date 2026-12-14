@@ -178,6 +178,9 @@ dialog.viewer.zoomed .viewer-image { max-width: none; max-height: none; cursor: 
 .photo-pickers { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
 .photo-pickers label.button { margin: .5rem 0 0; }
 .visually-hidden-file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+/* Text for screen readers only (e.g. a header over a column of buttons). */
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 720px) {
   main { padding: 1rem .75rem calc(1rem + env(safe-area-inset-bottom)); }

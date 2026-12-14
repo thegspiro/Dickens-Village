@@ -381,9 +381,20 @@ class FakeRepository:
                 "photos": photos, "scans": scans, "catalog_photos": catalog_photos}
 
     def collection_summary(self) -> dict[str, Any]:
+        by_category: dict[str, dict[str, Any]] = {}
+        by_condition: dict[Any, dict[str, Any]] = {}
+        for item in self.items.values():
+            cat = by_category.setdefault(item["category"], {
+                "category": item["category"], "item_count": 0, "total_paid": 0, "total_value": 0})
+            cat["item_count"] += 1
+            cat["total_paid"] += item.get("price_paid") or 0
+            cat["total_value"] += item.get("estimated_value") or 0
+            grade = item.get("condition_grade")
+            by_condition.setdefault(grade, {"condition_grade": grade, "item_count": 0})["item_count"] += 1
         return {
-            "by_category": [],
-            "by_condition": [],
+            "by_category": [by_category[k] for k in sorted(by_category)],
+            "by_condition": sorted(by_condition.values(),
+                                   key=lambda r: (r["condition_grade"] is None, r["condition_grade"] or "")),
             "totals": {"item_count": len(self.items), "total_paid": 0, "total_value": 0,
                        "on_display": 0, "with_box": 0, "extras_count": len(self.extras)},
         }
