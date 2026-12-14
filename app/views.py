@@ -344,7 +344,7 @@ def item_new() -> Any:
         return (
             render_template(
                 "item_form.html", form=request.form, errors=errors, item=None, catalog=catalog,
-                suggestions=_storage_suggestions(),
+                suggestions=_storage_suggestions(), owned_count=_owned_count(catalog),
             ),
             400,
         )
@@ -357,8 +357,13 @@ def item_new() -> Any:
             preset.update(_form_from_catalog(catalog))
     return render_template(
         "item_form.html", form=preset, errors={}, item=None, catalog=catalog,
-        suggestions=_storage_suggestions(),
+        suggestions=_storage_suggestions(), owned_count=_owned_count(catalog),
     )
+
+
+def _owned_count(catalog: dict[str, Any] | None) -> int:
+    """How many of your pieces are already linked to this catalog entry (for the Add form's note)."""
+    return len(repo().items_for_catalog(catalog["id"])) if catalog else 0
 
 
 @bp.get("/items/<int:item_id>")
@@ -785,7 +790,10 @@ def scan_delete(scan_id: int) -> Any:
 def catalog_search() -> Any:
     query = request.args.get("q", "")
     results = repo().search_catalog(query) if len(query.strip()) >= 2 else []
-    response = jsonify({"results": [_catalog_json(row) for row in results]})
+    # owned_count is only in this lookup (for the Add form's "You already own"
+    # note); the phone app's catalog download counts from its own copy instead.
+    response = jsonify({"results": [
+        {**_catalog_json(row), "owned_count": int(row.get("owned_count") or 0)} for row in results]})
     response.headers["Cache-Control"] = "private, no-store"
     return response
 

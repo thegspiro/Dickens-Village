@@ -165,6 +165,10 @@ dialog.viewer.zoomed .viewer-image { max-width: none; max-height: none; cursor: 
 .combo-detail { display: block; color: var(--muted); font-size: .82rem; }
 .catalog-linked { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: center; margin: 0 0 1rem; padding: .45rem .7rem; background: var(--ok-bg); color: var(--ok-ink); border-radius: 6px; }
 .catalog-linked label.check { margin: 0; }
+/* "You already own N of these": a note, not a warning (adding another copy is fine). */
+.catalog-owned { margin: -.5rem 0 1rem; padding: .45rem .7rem; background: #e7eef8; color: #24466f; border-radius: 6px; }
+.badge-owned { background: var(--ok-bg); color: var(--ok-ink); }
+.combo-owned { color: var(--ok-ink); font-weight: 600; }
 .combo-number { font-weight: 600; color: var(--accent); }
 .thumb-cell { width: 64px; }
 .thumb { width: 56px; height: 56px; object-fit: cover; border-radius: 4px; border: 1px solid var(--line); display: block; }

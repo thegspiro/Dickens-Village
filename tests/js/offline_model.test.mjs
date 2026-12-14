@@ -327,3 +327,14 @@ test("list search: item numbers typed without the dot match, words never match o
   assert.equal(m.itemNumberDigits("56-55557"), "5655557");
   assert.equal(m.itemNumberDigits("tub 3"), null);
 });
+
+test("owned count on the phone: pieces linked to the entry, with the website's wording", () => {
+  const items = [{ local: { catalog_id: 7 } }, { local: { catalog_id: "7" } }, { local: { catalog_id: 8 } },
+    { local: { catalog_id: null } }];
+  assert.equal(m.ownedCount(items, 7), 2);
+  assert.equal(m.ownedCount(items, 9), 0);
+  assert.equal(m.ownedCount(items, null), 0);
+  assert.equal(m.ownedLabel(2), "You own 2");
+  assert.equal(m.ownedNote(0), "");
+  assert.equal(m.ownedNote(1), "You already own 1 of these. You can still add another.");
+});

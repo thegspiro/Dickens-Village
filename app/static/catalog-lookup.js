@@ -41,6 +41,19 @@
     return parts.join(" · ");
   }
 
+  /* Short label in a suggestion for an entry you already have pieces of. */
+  function ownedLabel(count) {
+    var n = Number(count) || 0;
+    return n > 0 ? "You own " + n : "";
+  }
+
+  /* The Add form's note after picking an entry you already own: never a block,
+     because owning more than one copy of a piece is fine. */
+  function ownedNote(count) {
+    var n = Number(count) || 0;
+    return n > 0 ? "You already own " + n + " of these. You can still add another." : "";
+  }
+
   /* Form field id -> value to set. Fields with no catalog value are left alone. */
   function fieldValues(r) {
     var values = { name: r.name, item_number: r.item_number || "" };
@@ -61,6 +74,7 @@
     var linked = doc.getElementById("catalog-linked");
     var linkedText = doc.getElementById("catalog-linked-text");
     var unlink = doc.getElementById("catalog_unlink");
+    var owned = doc.getElementById("catalog-owned"); // only on the Add form
     if (!section || !input || !list || !hiddenId) return;
 
     var searchUrl = section.getAttribute("data-search-url");
@@ -139,6 +153,12 @@
         var detail = doc.createElement("span");
         detail.className = "combo-detail";
         detail.textContent = detailLine(r);
+        if (ownedLabel(r.owned_count)) {
+          var mine = doc.createElement("span");
+          mine.className = "combo-owned";
+          mine.textContent = " · " + ownedLabel(r.owned_count);
+          detail.appendChild(mine);
+        }
         li.appendChild(detail);
         li.addEventListener("mousedown", function (event) {
           event.preventDefault(); // keep focus in the input
@@ -164,6 +184,10 @@
       if (linked && linkedText) {
         linkedText.textContent = "Linked to catalog: " + describe(r);
         linked.hidden = false;
+      }
+      if (owned) {
+        owned.textContent = ownedNote(r.owned_count);
+        owned.hidden = !owned.textContent;
       }
       input.value = "";
       close();
@@ -250,11 +274,15 @@
     if (unlink && linked) {
       unlink.addEventListener("change", function () {
         if (unlink.checked) setStatus("The catalog link will be removed when you save.");
+        if (owned) owned.hidden = unlink.checked || !owned.textContent;
       });
     }
   }
 
-  var api = { describe: describe, detailLine: detailLine, isLocalUrl: isLocalUrl, fieldValues: fieldValues, formatYears: formatYears, init: init };
+  var api = {
+    describe: describe, detailLine: detailLine, isLocalUrl: isLocalUrl, fieldValues: fieldValues,
+    formatYears: formatYears, ownedLabel: ownedLabel, ownedNote: ownedNote, init: init,
+  };
   if (typeof module !== "undefined" && module.exports) {
     module.exports = api;
   } else if (typeof document !== "undefined") {

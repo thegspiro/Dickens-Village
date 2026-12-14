@@ -331,6 +331,23 @@ export function itemNumberMatches(itemNumber, query) {
   return digits !== null && String(itemNumber || "").replace(/[.\- ]/g, "").indexOf(digits) !== -1;
 }
 
+/* How many pieces on this phone are linked to a catalog entry. */
+export function ownedCount(items, catalogId) {
+  var id = Number(catalogId);
+  if (!id) return 0;
+  return items.filter(function (r) { return r.local && Number(r.local.catalog_id) === id; }).length;
+}
+
+/* Same wording as the website's Add form: a note, never a block, because
+   owning more than one copy of a piece is fine. */
+export function ownedLabel(count) {
+  return count > 0 ? "You own " + count : "";
+}
+
+export function ownedNote(count) {
+  return count > 0 ? "You already own " + count + " of these. You can still add another." : "";
+}
+
 /* Catalog search on the phone, ranked like the server: item numbers first. */
 export function searchCatalog(entries, query, limit) {
   var q = String(query || "").trim().toLowerCase().replace(/\s+/g, " ");

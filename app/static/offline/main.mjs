@@ -533,12 +533,16 @@ async function editView(key) {
   if (key && !rec) return notFound();
   var values = rec ? Object.assign({}, rec.local) : { catalog_id: null };
   var catalog = await db.all("catalog");
+  var mine = rec ? [] : await db.all("items"); // the "You already own" note is for new pieces only
   var form = h("form", { class: "card", novalidate: true });
   var lookupResults = h("ul", { class: "combo-results", role: "listbox", hidden: true });
   var linked = h("p", { class: "catalog-linked", hidden: !values.catalog_id });
+  var owned = h("p", { class: "catalog-owned", role: "status", hidden: true });
 
   function setLinked(entry) {
     while (linked.firstChild) linked.removeChild(linked.firstChild);
+    owned.textContent = entry && !rec ? m.ownedNote(m.ownedCount(mine, entry.id)) : "";
+    owned.hidden = !owned.textContent;
     if (!entry) { linked.hidden = true; return; }
     linked.hidden = false;
     append(linked, ["Linked to catalog: " + (entry.item_number || "no number") + " · " + entry.name + " ",
@@ -564,7 +568,9 @@ async function editView(key) {
         } }, h("span", { class: "combo-title" }, h("span", { class: "combo-number" }, e.item_number || "No number"), " · ",
           h("strong", null, e.name), " · " + (e.year_issued || "?") + "–" + (e.is_current ? "Current" : e.year_retired || "?")),
           h("span", { class: "combo-detail" }, (e.list === "accessories" ? "Accessories list" : "Lighted list") +
-            (e.parent_name ? " · part of “" + e.parent_name + "”" : ""))));
+            (e.parent_name ? " · part of “" + e.parent_name + "”" : ""),
+            rec || !m.ownedCount(mine, e.id) ? null
+              : h("span", { class: "combo-owned" }, " · " + m.ownedLabel(m.ownedCount(mine, e.id))))));
       });
       lookupResults.hidden = !hits.length;
     },
@@ -576,6 +582,7 @@ async function editView(key) {
       catalog.length ? h("section", { class: "catalog-lookup" }, h("label", null, "Look up in catalog"),
         h("div", { class: "combo" }, lookup, lookupResults)) : null,
       linked,
+      owned,
       FORM.map(function (group) {
         return h("fieldset", null, h("legend", null, group[0]),
           h("div", { class: "grid" }, group[1].map(function (spec) { return field(spec, values, errors); })));

@@ -33,6 +33,11 @@
     <span id="catalog-linked-text">{% if catalog %}Linked to catalog: <strong>{{ catalog.item_number or 'no number' }} · {{ catalog.name }}</strong>{% if catalog.parent_name %} (part of “{{ catalog.parent_name }}”){% endif %}{% endif %}</span>
     <label class="check"><input type="checkbox" id="catalog_unlink" name="catalog_unlink" value="1"> Remove catalog link</label>
   </div>
+  {% if not item %}
+  <p id="catalog-owned" class="catalog-owned" role="status"{% if not owned_count %} hidden{% endif %}>
+    {%- if owned_count %}You already own {{ owned_count }} of these. You can still add another.{% endif -%}
+  </p>
+  {% endif %}
   {{ field_error(errors, 'catalog_id') }}
 
   <fieldset>

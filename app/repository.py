@@ -606,7 +606,8 @@ class MySQLRepository:
 
     def search_catalog(self, query: str, limit: int = 15) -> list[dict[str, Any]]:
         """Find catalog entries by item number (ranked first) or name; entries
-        removed from the CSVs (listed = 0) are left out."""
+        removed from the CSVs (listed = 0) are left out. Each row also has
+        owned_count: how many of your pieces are linked to that entry."""
         query = " ".join(query.split())[:100]
         if len(query) < 2:
             return []
@@ -620,7 +621,9 @@ class MySQLRepository:
             where.append("REPLACE(c.item_number, '.', '') LIKE %s")
             params.append(f"%{digits}%")
         sql = (
-            f"SELECT {_CATALOG_FIELDS} FROM catalog_items c "
+            f"SELECT {_CATALOG_FIELDS}, "
+            "(SELECT COUNT(*) FROM items i WHERE i.catalog_id = c.id) AS owned_count "
+            "FROM catalog_items c "
             "LEFT JOIN catalog_items p ON p.source_key = c.parent_key "
             f"WHERE c.listed = 1 AND ({' OR '.join(where)}) "
             "ORDER BY CASE "

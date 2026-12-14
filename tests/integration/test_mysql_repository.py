@@ -325,6 +325,24 @@ def test_catalog_search_ranks_item_numbers(db_config, repo):
     assert repo.get_catalog_item(piece["id"])["name"] == "Fezziwig's Warehouse"
 
 
+def test_catalog_search_counts_the_pieces_you_own(db_config, repo):
+    conn = connect(db_config)
+    try:
+        catalog.sync(conn, catalog.load_directory(CATALOG_DIR))
+    finally:
+        conn.close()
+    fezziwig = next(r for r in repo.search_catalog("65005") if r["name"] == "Fezziwig's Warehouse")
+    assert fezziwig["owned_count"] == 0
+    for name in ("First copy", "Second copy"):
+        data = item(name=name)
+        data["catalog_id"] = fezziwig["id"]
+        repo.create_item(data)
+    repo.create_item(item(name="Not linked"))
+    counts = {r["name"]: r["owned_count"] for r in repo.search_catalog("65005")}
+    assert counts["Fezziwig's Warehouse"] == 2
+    assert counts["Christmas Carol Cottage"] == 0  # owning a piece of a set is not owning the set entry
+
+
 def test_item_catalog_link_and_on_delete_set_null(db_config, repo):
     conn = connect(db_config)
     try:

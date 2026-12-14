@@ -56,3 +56,12 @@ test("isLocalUrl only accepts same-site paths", () => {
     assert.equal(lookup.isLocalUrl(bad), false, String(bad));
   }
 });
+
+test("owned label and note: shown only when you already own the entry, never as a warning", () => {
+  assert.equal(lookup.ownedLabel(0), "");
+  assert.equal(lookup.ownedLabel(undefined), "");
+  assert.equal(lookup.ownedLabel(2), "You own 2");
+  assert.equal(lookup.ownedNote(0), "");
+  assert.equal(lookup.ownedNote(null), "");
+  assert.equal(lookup.ownedNote(1), "You already own 1 of these. You can still add another.");
+});

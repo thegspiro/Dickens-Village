@@ -604,3 +604,26 @@ def test_item_numbers_typed_without_the_dot_are_found_on_the_site_and_in_the_pho
     page.goto(f"/app#/?q={digits}")
     expect(page.locator(".offline-card", has_text=f"Numbered {tag}")).to_be_visible()
     assert errors == []
+
+
+def test_phone_app_notes_pieces_you_already_own(phone, tag):
+    ctx, page, errors = phone
+    results = page.request.get("/catalog/search?q=56.57534").json()["results"]
+    entry = next(r for r in results if r["name"] == "The Grapes Inn")
+    page.goto(f"/items/new?catalog_id={entry['id']}")
+    page.fill("#name", f"Grapes {tag}")
+    page.click('button:has-text("Add piece")')
+    page.wait_for_url(re.compile(r"/items/\d+$"))
+    owned = entry["owned_count"] + 1
+
+    open_app_and_sync(page)
+    page.goto("/app#/new")
+    page.fill('input[aria-label="Look up in catalog"]', "56.57534")
+    option = page.locator(".combo-results [role=option]", has_text="The Grapes Inn").first
+    expect(option).to_contain_text(f"You own {owned}")
+    option.click()
+    note = page.locator(".catalog-owned")
+    expect(note).to_have_text(f"You already own {owned} of these. You can still add another.")
+    page.click('button:has-text("Remove link")')
+    expect(note).to_be_hidden()
+    assert errors == []

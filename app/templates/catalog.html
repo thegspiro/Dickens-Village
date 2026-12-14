@@ -19,7 +19,7 @@
     {% for r in results %}
       <tr>
         <td class="thumb-cell">{% if r.photo_id %}<img class="thumb" src="{{ url_for('main.catalog_photo_thumb', photo_id=r.photo_id) }}" alt="" loading="lazy">{% endif %}</td>
-        <td class="primary"><a href="{{ url_for('main.catalog_entry', catalog_id=r.id) }}">{{ r.name }}</a>{% if r.parent_name %} <span class="muted">(part of “{{ r.parent_name }}”)</span>{% endif %}</td>
+        <td class="primary"><a href="{{ url_for('main.catalog_entry', catalog_id=r.id) }}">{{ r.name }}</a>{% if r.parent_name %} <span class="muted">(part of “{{ r.parent_name }}”)</span>{% endif %}{% if r.owned_count %} <span class="badge badge-owned">You own {{ r.owned_count }}</span>{% endif %}</td>
         <td data-label="Item #">{{ r.item_number or '—' }}</td>
         <td data-label="List">{{ 'Lighted' if r.list_name == 'lighted' else 'Accessories' }}</td>
         <td data-label="Years">{{ r.year_issued or '?' }}–{{ 'Current' if r.is_current else (r.year_retired or '?') }}</td>

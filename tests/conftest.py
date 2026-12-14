@@ -321,7 +321,8 @@ class FakeRepository:
             if q in number or q in row["name"].lower() or (len(digits) >= 2 and digits in number.replace(".", "")):
                 rank = 0 if number == q else 1 if number.startswith(q) else 2 if q in number else 3
                 hits.append((rank, number, row["id"], row))
-        return [self._catalog_with_photos(h[3]) for h in sorted(hits, key=lambda h: h[:3])][:limit]
+        return [{**self._catalog_with_photos(h[3]), "owned_count": len(self.items_for_catalog(h[3]["id"]))}
+                for h in sorted(hits, key=lambda h: h[:3])][:limit]
 
     def _catalog_with_photos(self, row: dict[str, Any]) -> dict[str, Any]:
         ids = [p["id"] for p in self.list_catalog_photos(row["id"])]
