@@ -1,11 +1,12 @@
 # Dickens-Village
 
-A self-hosted tracker for a Department 56 Dickens' Village collection: buildings, figures and accessories, where each piece is stored, its condition, the extras that go with it, and what it's worth.
+A self-hosted tracker for a Department 56 Dickens' Village collection: buildings, figures and accessories, where each piece is stored, its condition, the extras that go with it, and what it's worth. It also keeps a Holy Land Village collection, separately.
 
 ## Features
 
+- **Villages:** Dickens' Village and the Holy Land Village are kept apart. The switch at the top of every page picks the village. The collection list, Storage, Catalog and Summary then show only that village. New pieces go in the chosen village, and a piece's form can move it to the other one. Each village has its own storage places and display spots, so both can have a "Tub 1". The lookup offers the village's own lists plus the General Village Accessories. Links between buildings and figures stay within a village. Exports cover both villages, with a village column. Everything entered before villages existed is in Dickens' Village.
 - **Pieces** in three categories: Building, Figure / Person, Accessory / Decoration. Each piece records its item number, series, year introduced and year retired.
-- **Storage:** Location (where the tub is kept), Tub and Tray for every piece. Each field suggests values you've already used. The **Storage** page lists every location, tub and tray with a piece count, and links to the pieces inside.
+- **Storage places:** places can sit inside each other as deep as you need, for example Garage › Cabinet 2 › Drawer 3 › Spot B. Each place has a name and an optional type, shown before a short name ("Drawer" + "3" reads "Drawer 3"). Mark a place as a **display spot** (a table, shelf or mantel) to record where a piece goes when it's put out. Each piece has a place it's stored in and a display spot. Each extra (a light cord, say) can have its own place, or stay with its piece. The **Storage** page shows the whole tree with counts. Each place has its own page listing what belongs in it, what's inside the places within it, and which of those pieces are out on display. The collection list can filter by place, including the places inside it.
 - **Current condition:** a grade (Mint → Damaged), condition notes, the date you last checked, and whether you have the original box and sleeve.
 - **Extras:** any number per piece (light cord, bulb, sign…), each with its own quantity, condition and notes. The collection list can filter on "has extras."
 - **Links** between a building and the figures and accessories that go with it.
@@ -14,14 +15,15 @@ A self-hosted tracker for a Department 56 Dickens' Village collection: buildings
 - **3D scans:** attach GLB scans (from Polycam, Scaniverse, Luma and other apps) to a piece, then turn and zoom them in the page. Each file is checked to be a real glTF 2.0 model before it is stored. The viewer ([`<model-viewer>`](https://modelviewer.dev)) and its decoders are served by the app itself. The Docker image fetches them at build time; outside Docker, run `scripts/fetch_vendor.sh` once, which needs npm. Without them you can still upload and download scans. The phone app shows that a piece has scans but doesn't store them offline.
 - **Measurements:** height, width and depth of each piece and of its box, in inches. Decimals or fractions both work (7.25, 7 1/4, 7¼), and eighths and sixteenths are kept exactly.
 - **Purchase and value:** date, price paid, where you bought it, estimated value. The **Summary** page shows the totals.
-- **Catalog lookup:** the Add-a-piece form has a lookup box. Type an item number (`56.65005`, `65005` or `5665005` all work) or part of a name, then pick the piece. Name, item number, category, series and years fill in, and the piece is linked to its catalog entry so its page shows the original retail price. Pieces that share a number are listed separately, each with its name and which list it came from. If you already have pieces linked to an entry, the lookup and the **Catalog** search show how many, and the form notes it; adding another copy is always allowed. The phone app does the same.
+- **US or Canadian dollars:** the **Settings** page picks the currency the whole site shows amounts in, and the exchange rate you want to use (typed in; nothing is fetched online). Each piece keeps the currency its price and value were entered in (the form has a picker, set to the site currency for new pieces), and amounts are converted only for display, so changing the currency or the rate never alters what you saved. A piece entered in the other currency shows both, e.g. "CA$62.10 (entered as US$45.00)". Without a rate, such amounts are shown as entered and kept out of converted totals. The catalog's original retail shows the published price for the chosen currency, or the other one, labelled, when the list has none. Pieces from before this setting existed are US dollars. The phone app shows each amount in the currency it was entered in.
+- **Catalog lookup:** the Add-a-piece form has a lookup box. Type an item number (`56.65005`, `65005` or `5665005` all work) or part of a name, then pick the piece. Name, item number, category, series and years fill in, and the piece is linked to its catalog entry so its page shows the original retail price. Pieces that share a number are listed separately, each with its name and which list it came from. If you already have pieces in that village linked to an entry, the lookup shows how many (as the **Catalog** page does) and the form notes it; adding another copy is always allowed. The phone app does the same.
 - Search, filters, sorting and paging on the collection list. An item number can be typed with or without its dot (`56.58351`, `5658351` or `56-58351`), on the website and in the phone app.
 
 ## Reference catalog
 
-`data/catalog/dickens_village_2025.csv` holds Department 56's 2025 Dickens' Village checklists: 399 lighted pieces and 361 accessories, including the individual pieces of sets. Browse it from the **Catalog** tab, where each entry has its own page with your reference photos, the pieces you own that are linked to it, and an "Add to my collection" button. It loads into the database on every start (`python -m app.catalog sync`). Loading is an upsert, so it is safe to repeat, and corrections to the CSV take effect on the next restart. An entry removed from the CSV is not deleted, because pieces and photos may belong to it: it disappears from the lookup and search, and its page says it's no longer in the reference lists. If it comes back in a later CSV, it is listed again. Lighted pieces fill in as Building and accessories as Accessory; change the category on the form when a piece is a figure.
+`data/catalog/dickens_village_2025.csv` holds Department 56's 2025 Dickens' Village checklists: 399 lighted pieces and 361 accessories, including the individual pieces of sets. `data/catalog/general_village_accessories_2021.csv` holds the 2021 General Village Accessories checklist (1,189 entries: snow, lamps, trees, fences, lights and the like). `data/catalog/holy_land.csv` holds the Holy Land collection checklists: 17 lighted pieces (series Little Town Of Bethlehem, The Easter Story and Parables Of Jesus) and 27 resin accessories. Each list belongs to a village (`LIST_VILLAGES` in `app/catalog.py`); the General Village Accessories belong to both. Browse them from the **Catalog** tab, where each entry has its own page with your reference photos, the pieces you own that are linked to it, and an "Add to my collection" button. It loads into the database on every start (`python -m app.catalog sync`). Loading is an upsert, so it is safe to repeat, and corrections to the CSV take effect on the next restart. An entry removed from the CSV is not deleted, because pieces and photos may belong to it: it disappears from the lookup and search, and its page says it's no longer in the reference lists. If it comes back in a later CSV, it is listed again. Lighted pieces fill in as Building and accessories as Accessory; change the category on the form when a piece is a figure.
 
-Problems in the source PDFs, such as a retirement year printed as 2917 or one item number used for two pieces, are listed in `data/catalog/dickens_village_2025_source_issues.txt`. The impossible years were left blank rather than guessed. `scripts/catalog/` has the scripts that built the CSV from the PDFs.
+Problems in the source PDFs, such as a retirement year printed as 2917 or one item number used for two pieces, are listed in each list's `*_source_issues.txt` file next to its CSV. The impossible years were left blank rather than guessed. Spelling is kept as printed. The General Village Accessories PDF lists about 40 pieces twice with the same years and prices; each is listed once, and the issues file names them. `scripts/catalog/` has the scripts that built the CSV from the PDFs.
 
 ## Stack
 
@@ -67,10 +69,11 @@ The pages adapt to small screens: the menu collapses, lists become cards, and ph
 
 The **Phone app** (menu → *Phone app*, or `/app`) keeps a copy of your collection and the catalog on the phone. If the server can't be reached, any page you open goes to the phone app instead. Offline you can:
 
-- browse and search your pieces;
-- add pieces, including filling them in from the catalog;
+- browse and search your pieces, in the village chosen at the top of the list (the phone remembers its own choice);
+- add pieces (to that village), including filling them in from the catalog, and pick their storage place and display spot (new places are added on the full site);
 - edit pieces and extras, and add extras;
 - take or attach photos (they're shrunk to 2000 pixels on the long side, the size the server keeps, so they take less space on the phone and upload faster). A photo the server refused can be tried again from **Needs attention**.
+- add or change photo captions (**Edit caption** under a photo), including on photos still waiting to upload. If a caption was also changed somewhere else, you choose which to keep under **Needs attention**.
 
 Changes are saved on the phone, and the pill at the top shows how many are waiting. They sync automatically when you're back online; tap the pill to sync right away. Browsing the website online also keeps the phone's copy up to date.
 
@@ -90,10 +93,10 @@ The same image runs on ECS or EC2. It needs MySQL 8.0.19 or newer (the catalog i
 
 The **Summary** page has download links for:
 - **Pieces (CSV)** and **Extras (CSV)**: one row per piece or extra, for Excel, Numbers or Google Sheets. Cells that a spreadsheet would treat as a formula start with `'`.
-- **Everything (JSON)**: pieces with their extras, links, photos (with captions, in order) and scans.
+- **Everything (JSON)**: pieces with their extras, links, photos (with captions, in order) and scans, plus every storage place.
 - **Photos and 3D scans (zip)**: every photo and scan at full size, in a folder per piece (and per catalog entry for reference photos), plus the files above. It is streamed, so it can be large without using much memory on the server.
 
-These are copies for you to keep or use elsewhere; for a restorable backup, see below.
+Pieces and extras include `storage_path` (and pieces `display_path`), the full place path as text, for example "Garage › Cabinet 2 › Drawer 3". These are copies for you to keep or use elsewhere; for a restorable backup, see below.
 
 ## Backups
 
@@ -121,6 +124,12 @@ docker compose run --rm app python -m app.uploads status
 ```
 To delete the orphaned files it lists, run `python -m app.uploads clean --yes` the same way. Only files named the way the app names them are considered, files changed in the last hour are skipped (an upload may be in progress), and nothing else in the folder is touched.
 
+Photos uploaded before the gallery update have smaller (320 px) thumbnails, which look soft in the larger gallery. To rebuild them at 480 px from the stored photos (safe while the app is running, and safe to repeat):
+```sh
+docker compose run --rm app python -m app.uploads thumbs --yes
+```
+Leave off `--yes` to only count them. Browsers may show the old thumbnail for up to an hour, and the phone app's offline copy for up to a week, until their caches refresh.
+
 ## Migrations
 
 ```sh
@@ -129,6 +138,8 @@ docker compose run --rm app python -m app.migrate up
 docker compose run --rm app python -m app.migrate down --yes   # rolls back the latest migration
 ```
 Each migration is a pair of files in `migrations/`. Every up migration is idempotent. `0001_initial.down.sql` drops every table, so back up before running it.
+
+`0009_storage_places` turns the old Location / Tub / Tray values into storage places. Each piece's non-blank values become a path, and tubs and trays get the types "Tub" and "Tray", so they read as before. For example, Basement, 3, Top becomes Basement › Tub 3 › Tray Top. Values that differ only in capitals ("attic", "Attic") become one place. The Location, Tub and Tray columns are kept, and the app keeps them equal to the first three levels of each piece's place. That way the CSV and JSON exports, old `/items?storage_tub=…` links and phone app copies from before the update keep working. An edit to Tub sent by an older phone app moves the piece to that place, creating it if needed. Rolling this migration back keeps those three levels. It loses deeper levels, place types and notes, display spots, and where extras are stored.
 
 ## Tests
 

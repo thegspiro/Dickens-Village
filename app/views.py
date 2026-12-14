@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import logging
 import math
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
@@ -22,10 +23,13 @@ from flask import (
     render_template,
     request,
     send_from_directory,
+    session,
     url_for,
 )
 
-from . import export, photos, scans
+from . import catalog_match, export, money, photos, scans
+from .catalog import list_label
+from .places import KIND_SUGGESTIONS, MAX_DEPTH, PlaceTree
 from .auth import (
     check_csrf,
     current_user,
@@ -35,11 +39,14 @@ from .auth import (
     safe_next_url,
     verify_credentials,
 )
-from .repository import PAGE_SIZE, VersionConflict
+from .repository import PAGE_SIZE, DuplicatePlace, VersionConflict
 from .validation import (
+    DEFAULT_VILLAGE,
     ITEM_BOOL_FIELDS,
     ITEM_COLUMNS,
+    VILLAGES,
     MEASUREMENT_FIELDS,
+    PLACE_FIELDS,
     format_inches,
     SORTS,
     STORAGE_COLUMNS,
@@ -48,7 +55,10 @@ from .validation import (
     parse_id_list,
     parse_item_form,
     parse_list_filters,
+    parse_place_form,
     parse_positive_int,
+    parse_settings_form,
+    parse_village,
 )
 
 log = logging.getLogger("dickens.views")
@@ -108,6 +118,7 @@ _FIELD_LABELS = {
     "on_display": "On display", "height_in": "Height", "width_in": "Width", "depth_in": "Depth",
     "box_height_in": "Box height", "box_width_in": "Box width", "box_depth_in": "Box depth",
     "catalog_id": "Catalog link", "description": "Description", "quantity": "Quantity",
+    "storage_place_id": "Storage place", "display_place_id": "Display spot", "village": "Village",
 }
 
 
@@ -126,10 +137,16 @@ def _changed_fields(submitted: dict[str, Any], saved: dict[str, Any]) -> list[tu
     """The saved values that differ from what was submitted, labelled for the conflict notice."""
     changed = []
     for key, value in saved.items():
+        if key in STORAGE_COLUMNS:
+            continue  # follows the storage place, never edited on the form
         if key in submitted and submitted[key] != value:
             shown = value
             if key in ITEM_BOOL_FIELDS:
                 shown = "Yes" if value else "No"
+            elif key in PLACE_FIELDS and value not in (None, ""):
+                shown = _place_tree().path_text(int(value)) or value
+            elif key == "village":
+                shown = VILLAGES.get(str(value), value)
             changed.append((_FIELD_LABELS.get(key, key), "(blank)" if shown in (None, "") else str(shown)))
     return changed or [("(no visible fields)", "only the version number changed")]
 
@@ -142,17 +159,149 @@ def _submitted_version() -> int | None:
 
 def _extra_values(extra: dict[str, Any]) -> dict[str, Any]:
     return {"description": extra["description"], "quantity": extra["quantity"],
-            "condition_grade": extra["condition_grade"], "notes": extra["notes"]}
+            "condition_grade": extra["condition_grade"], "notes": extra["notes"],
+            "storage_place_id": extra.get("storage_place_id")}
+
+
+# -- money -------------------------------------------------------------------------
+# Amounts are kept in the currency they were entered in and shown in the site
+# currency chosen on the Settings page (see app/money.py).
+
+
+@bp.app_template_global("money_settings")
+def money_settings() -> money.MoneySettings:
+    """The site currency and exchange rate, read once per request."""
+    if "money_settings" not in g:
+        g.money_settings = money.MoneySettings.from_rows(repo().get_settings())
+    return g.money_settings
+
+
+@bp.app_template_global("show_money")
+def show_money(amount: Any, currency: str | None) -> dict[str, str]:
+    return money.show(amount, currency, money_settings())
+
+
+@bp.app_template_global("retail")
+def retail(entry: dict[str, Any]) -> str:
+    return money.retail(entry.get("srp_usd"), entry.get("srp_cad"), money_settings())
+
+
+@bp.app_template_global("site_money")
+def site_money(amount: Any) -> str:
+    """An amount already in the site currency (a converted total)."""
+    return money.fmt(amount, money_settings().currency, money_settings().currency)
+
+
+# -- villages ------------------------------------------------------------------
+# The village being looked at is kept in the session. The collection list,
+# summary, storage and catalog pages show that village only; a piece or place
+# page shows whatever village it belongs to.
+
+SESSION_VILLAGE = "village"
+
+
+@bp.app_template_global("current_village")
+def current_village() -> str:
+    return parse_village(session.get(SESSION_VILLAGE)) or DEFAULT_VILLAGE
+
+
+@bp.app_template_global("village_name")
+def village_name(village: str | None) -> str:
+    return VILLAGES.get(village or DEFAULT_VILLAGE, village or "")
+
+
+# Where switching village lands: the same section, never a page that belongs to
+# the other village (a piece, a place) or a filtered list that would be empty.
+_VILLAGE_LANDINGS = {"/items": "main.item_list", "/items/new": "main.item_new", "/storage": "main.storage",
+                     "/catalog": "main.catalog_browse", "/summary": "main.summary"}
+
+
+@bp.post("/village")
+@login_required
+def village_switch() -> Any:
+    check_csrf()
+    village = parse_village(request.form.get("village"))
+    if village is None:
+        abort(400)
+    session[SESSION_VILLAGE] = village
+    endpoint = _VILLAGE_LANDINGS.get(request.form.get("next", ""), "main.item_list")
+    return redirect(url_for(endpoint))
+
+
+def _place_tree() -> PlaceTree:
+    """Every storage place of every village, read once per request."""
+    if "place_tree" not in g:
+        g.place_tree = PlaceTree(repo().list_places())
+    return g.place_tree
+
+
+def _place_village_errors(data: dict[str, Any], errors: dict[str, str], fields: tuple[str, ...],
+                          village: str, tree: PlaceTree) -> None:
+    """Record an error for a place that belongs to a different village."""
+    for key in fields:
+        place_village = tree.village_of(data.get(key)) if data.get(key) is not None else None
+        if place_village is not None and place_village != village and key not in errors:
+            errors[key] = (f"That place is in {village_name(place_village)}. "
+                           f"Choose one in {village_name(village)}.")
+
+
+def _check_places(data: dict[str, Any], errors: dict[str, str],
+                  fields: tuple[str, ...] = PLACE_FIELDS, village: str | None = None,
+                  check_village: bool = True) -> None:
+    """Record an error for a place that doesn't exist, a storage place used as a
+    display spot (or the other way round), or (with check_village) a place in
+    another village. The village is the piece's: data["village"] unless given."""
+    tree = _place_tree()
+    for key in fields:
+        place_id = data.get(key)
+        if place_id is None:
+            continue
+        place = tree.get(place_id)
+        want_display = key == "display_place_id"
+        if place is None:
+            errors[key] = "That place no longer exists; choose another."
+            data[key] = None
+        elif bool(place.get("is_display")) != want_display:
+            errors[key] = ("Choose a display spot." if want_display
+                           else "Choose a storage place, not a display spot.")
+    if check_village:
+        _place_village_errors(data, errors, fields, village or data.get("village") or DEFAULT_VILLAGE, tree)
+
+
+# Template functions (also visible inside imported macros). The places table is
+# read only by pages that show a place.
+@bp.app_template_global("place_path")
+def _place_path(place_id: Any) -> str:
+    return _place_tree().path_text(int(place_id)) if place_id not in (None, "") else ""
+
+
+@bp.app_template_global("place_options")
+def _place_options(display: bool | None = None, village: str | None = None) -> list[tuple[int, str]]:
+    """Places for a picker: the given village's, or the current village's."""
+    return _place_tree().options(display, village or current_village())
+
+
+def catalog_village_problem(entry_village: str | None, village: str) -> str | None:
+    """Why a piece in `village` can't be linked to a catalog entry of `entry_village`."""
+    if entry_village is None or entry_village == village:
+        return None
+    return (f"That catalog entry is from the {village_name(entry_village)} lists; "
+            f"this piece is in {village_name(village)}. Pick another entry or remove the link.")
 
 
 def _check_catalog_link(data: dict[str, Any], errors: dict[str, str]) -> dict[str, Any] | None:
-    """Return the linked catalog entry, or record an error if the link points nowhere."""
+    """Return the linked catalog entry, or record an error if the link points nowhere
+    or to an entry of another village."""
     if data.get("catalog_id") is None:
         return None
     entry = repo().get_catalog_item(data["catalog_id"])
     if entry is None:
         errors["catalog_id"] = "That catalog entry no longer exists; pick the piece again."
         data["catalog_id"] = None
+        return None
+    problem = catalog_village_problem(entry.get("village"), data.get("village") or DEFAULT_VILLAGE)
+    if problem:
+        errors["catalog_id"] = problem
     return entry
 
 
@@ -160,6 +309,7 @@ def _form_from_catalog(row: dict[str, Any]) -> dict[str, str]:
     """Form values for a new piece, prefilled from a catalog entry (same fields as the lookup script)."""
     values = {
         "catalog_id": str(row["id"]),
+        "village": row.get("village") or current_village(),
         "name": row["name"],
         "item_number": row["item_number"] or "",
         "category": row["default_category"] or "",
@@ -171,12 +321,14 @@ def _form_from_catalog(row: dict[str, Any]) -> dict[str, str]:
 
 
 def _catalog_json(row: dict[str, Any]) -> dict[str, Any]:
-    def money(value: Any) -> str | None:
+    def as_money(value: Any) -> str | None:
         return None if value is None else f"{Decimal(value):.2f}"
 
     return {
         "id": row["id"],
         "list": row["list_name"],
+        "list_label": list_label(row["list_name"]),
+        "village": row.get("village"),
         "item_number": row["item_number"],
         "name": row["name"],
         "details": row["details"],
@@ -185,8 +337,8 @@ def _catalog_json(row: dict[str, Any]) -> dict[str, Any]:
         "year_retired": row["year_retired"],
         "is_current": bool(row["is_current"]),
         "listed": bool(row.get("listed", 1)),
-        "srp_usd": money(row["srp_usd"]),
-        "srp_cad": money(row["srp_cad"]),
+        "srp_usd": as_money(row["srp_usd"]),
+        "srp_cad": as_money(row["srp_cad"]),
         "category": row["default_category"],
         "parent_name": row["parent_name"],
         "url": url_for("main.catalog_entry", catalog_id=row["id"]),
@@ -198,8 +350,7 @@ def _catalog_json(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _storage_suggestions() -> dict[str, list[str]]:
-    r = repo()
-    return {column: r.distinct_values(column) for column in (*STORAGE_COLUMNS, "series")}
+    return {"series": repo().distinct_values("series")}
 
 
 # -- auth --------------------------------------------------------------------
@@ -310,6 +461,8 @@ def index() -> Any:
 @login_required
 def item_list() -> Any:
     filters = parse_list_filters(request.args)
+    filters["village"] = current_village()
+    filters["usd_cad_rate"] = money_settings().usd_cad_rate
     items, total = repo().list_items(filters)
     pages = max(math.ceil(total / PAGE_SIZE), 1)
 
@@ -326,7 +479,6 @@ def item_list() -> Any:
         pages=pages,
         page_url=page_url,
         sorts=SORTS,
-        suggestions=_storage_suggestions(),
     )
 
 
@@ -335,8 +487,10 @@ def item_list() -> Any:
 def item_new() -> Any:
     if request.method == "POST":
         check_csrf()
-        data, errors = parse_item_form(request.form)
+        data, errors = parse_item_form(request.form, default_village=current_village(),
+                                       default_currency=money_settings().currency)
         catalog = _check_catalog_link(data, errors)
+        _check_places(data, errors)
         if not errors:
             item_id = repo().create_item(data)
             flash(f"Added “{data['name']}”.", "success")
@@ -344,32 +498,50 @@ def item_new() -> Any:
         return (
             render_template(
                 "item_form.html", form=request.form, errors=errors, item=None, catalog=catalog,
-                suggestions=_storage_suggestions(), owned_count=_owned_count(catalog),
+                suggestions=_storage_suggestions(), owned_count=_owned_count(catalog, data.get("village")),
             ),
             400,
         )
-    preset: dict[str, str] = {"category": request.args.get("category", "")}
+    preset: dict[str, str] = {"category": request.args.get("category", ""), "village": current_village(),
+                              "currency": money_settings().currency}
     catalog = None
     catalog_id = parse_positive_int(request.args.get("catalog_id"))
     if catalog_id is not None:
         catalog = repo().get_catalog_item(catalog_id)
         if catalog is not None:
             preset.update(_form_from_catalog(catalog))
+    # "Add a piece here" from a place's page.
+    for key, arg in (("storage_place_id", "place"), ("display_place_id", "display")):
+        place_id = parse_positive_int(request.args.get(arg))
+        if place_id is not None:
+            preset[key] = str(place_id)
+            preset["village"] = _place_tree().village_of(place_id) or preset["village"]
     return render_template(
         "item_form.html", form=preset, errors={}, item=None, catalog=catalog,
-        suggestions=_storage_suggestions(), owned_count=_owned_count(catalog),
+        suggestions=_storage_suggestions(), owned_count=_owned_count(catalog, preset["village"]),
     )
 
 
-def _owned_count(catalog: dict[str, Any] | None) -> int:
-    """How many of your pieces are already linked to this catalog entry (for the Add form's note)."""
-    return len(repo().items_for_catalog(catalog["id"])) if catalog else 0
+def _flash_uploaded() -> None:
+    """The upload script reloads with ?uploaded=N after sending N photos one by one."""
+    count = parse_positive_int(request.args.get("uploaded"))
+    if count is not None and count <= 1000:
+        flash(f"Added {count} photo{'' if count == 1 else 's'}.", "success")
+
+
+def _owned_count(catalog: dict[str, Any] | None, village: str | None) -> int:
+    """How many of that village's pieces are already linked to this catalog entry
+    (for the Add form's note; the Catalog page and the lookup count the same way)."""
+    if catalog is None:
+        return 0
+    return sum(1 for piece in repo().items_for_catalog(catalog["id"]) if piece["village"] == village)
 
 
 @bp.get("/items/<int:item_id>")
 @login_required
 def item_detail(item_id: int) -> Any:
     item = _item_or_404(item_id)
+    _flash_uploaded()
     r = repo()
     return render_template(
         "item_detail.html",
@@ -392,8 +564,10 @@ def item_edit(item_id: int) -> Any:
     item = _item_or_404(item_id)
     if request.method == "POST":
         check_csrf()
-        data, errors = parse_item_form(request.form)
+        data, errors = parse_item_form(request.form, default_village=item["village"],
+                                       default_currency=item.get("currency") or money.DEFAULT_CURRENCY)
         catalog = _check_catalog_link(data, errors)
+        _check_places(data, errors)
         stale = None if errors else _stale_fields(
             request.form.get("version"), item, _row_to_form(data), _row_to_form(item))
         if not errors and not stale:
@@ -451,6 +625,7 @@ def extra_add(item_id: int) -> Any:
     check_csrf()
     item = _item_or_404(item_id)
     data, errors = parse_extra_form(request.form)
+    _check_places(data, errors, ("storage_place_id",), village=item["village"])
     if errors:
         r = repo()
         return (
@@ -485,6 +660,7 @@ def extra_edit(item_id: int, extra_id: int) -> Any:
     if request.method == "POST":
         check_csrf()
         data, errors = parse_extra_form(request.form)
+        _check_places(data, errors, ("storage_place_id",), village=item["village"])
         saved = _extra_values(extra)
         stale = None if errors else _stale_fields(request.form.get("version"), extra, data, saved)
         if not errors and not stale:
@@ -507,6 +683,7 @@ def extra_edit(item_id: int, extra_id: int) -> Any:
         "quantity": str(extra["quantity"]),
         "condition_grade": extra["condition_grade"] or "",
         "notes": extra["notes"] or "",
+        "storage_place_id": str(extra["storage_place_id"]) if extra.get("storage_place_id") else "",
     }
     return render_template("extra_form.html", item=item, extra=extra, form=form, errors={},
                            version=extra.get("version"))
@@ -532,7 +709,8 @@ def link_add(item_id: int) -> Any:
     _item_or_404(item_id)
     other_id = parse_positive_int(request.form.get("other_id"))
     if other_id is None or not repo().add_link(item_id, other_id):
-        flash("Pick a piece to link. A building can only be linked to figures or accessories.", "error")
+        flash("Pick a piece to link. A building can only be linked to figures or accessories "
+              "of the same village.", "error")
     else:
         flash("Linked.", "success")
     return redirect(url_for("main.item_detail", item_id=item_id) + "#links")
@@ -554,26 +732,33 @@ def link_delete(item_id: int, other_id: int) -> Any:
 MAX_PHOTOS_PER_UPLOAD = 20
 
 
-def _store_uploads(add_record: Callable[[str, str | None], int | None]) -> bool:
+@dataclass
+class _UploadResult:
+    added: int = 0
+    errors: list[tuple[str, str]] = field(default_factory=list)  # (file name, message)
+    parent_missing: bool = False
+
+
+def _store_uploads(add_record: Callable[[str, str | None], int | None]) -> _UploadResult:
     """Save every file in the "photo" field and record each with add_record.
 
-    Flashes one summary message plus one message per rejected file. Returns
-    False if add_record reported that the parent row no longer exists.
+    Stops early (parent_missing) if add_record reports that the piece or
+    catalog entry no longer exists.
     """
+    result = _UploadResult()
     uploads = [f for f in request.files.getlist("photo") if f and f.filename]
     if not uploads:
-        flash("Choose one or more photos to upload.", "error")
-        return True
+        result.errors.append(("", "Choose one or more photos to upload."))
+        return result
     if len(uploads) > MAX_PHOTOS_PER_UPLOAD:
-        flash(f"Upload at most {MAX_PHOTOS_PER_UPLOAD} photos at a time.", "error")
-        return True
-    added = 0
+        result.errors.append(("", f"Upload at most {MAX_PHOTOS_PER_UPLOAD} photos at a time."))
+        return result
     for upload in uploads:
         original = photos.clean_original_name(upload.filename)
         try:
             filename = photos.save_photo(upload.stream, _upload_dir(), _max_photo_bytes())
         except photos.PhotoError as exc:
-            flash(f"{original or 'A file'}: {exc}", "error")
+            result.errors.append((original or "A file", str(exc)))
             continue
         try:
             record_id = add_record(filename, original)
@@ -582,11 +767,25 @@ def _store_uploads(add_record: Callable[[str, str | None], int | None]) -> bool:
             raise
         if record_id is None:
             photos.delete_photo_file(_upload_dir(), filename)
-            return False
-        added += 1
-    if added:
-        flash(f"Added {added} photo{'' if added == 1 else 's'}.", "success")
-    return True
+            result.parent_missing = True
+            return result
+        result.added += 1
+    return result
+
+
+def _uploaded(result: _UploadResult, back: str) -> Any:
+    """Answer an upload: JSON for the upload script, otherwise flash messages and a redirect."""
+    if result.parent_missing:
+        abort(404)
+    if _wants_json():
+        body = {"added": result.added,
+                "errors": [{"name": name, "message": message} for name, message in result.errors]}
+        return jsonify(body), (200 if result.added or not result.errors else 400)
+    for name, message in result.errors:
+        flash(f"{name}: {message}" if name else message, "error")
+    if result.added:
+        flash(f"Added {result.added} photo{'' if result.added == 1 else 's'}.", "success")
+    return redirect(back)
 
 
 def _send_photo(filename: str, thumb: bool) -> Any:
@@ -605,9 +804,8 @@ def _send_photo(filename: str, thumb: bool) -> Any:
 def photo_add(item_id: int) -> Any:
     check_csrf()
     _item_or_404(item_id)
-    if not _store_uploads(lambda filename, original: repo().add_photo(item_id, filename, original)):
-        abort(404)
-    return redirect(url_for("main.item_detail", item_id=item_id) + "#photos")
+    result = _store_uploads(lambda filename, original: repo().add_photo(item_id, filename, original))
+    return _uploaded(result, url_for("main.item_detail", item_id=item_id) + "#photos")
 
 
 @bp.app_template_global()
@@ -668,6 +866,43 @@ def photo_caption(photo_id: int) -> Any:
     caption, error = parse_caption(request.form.get("caption"))
     row = repo().get_photo(photo_id) if error else repo().set_photo_caption(photo_id, caption)
     return _captioned(row, error, lambda r: url_for("main.item_detail", item_id=r["item_id"]) + "#photos")
+
+
+@bp.post("/photos/<int:photo_id>/to-catalog")
+@login_required
+def photo_to_catalog(photo_id: int) -> Any:
+    """Copy one of a piece's photos to the reference photos of its catalog entry."""
+    check_csrf()
+    r = repo()
+    photo = r.get_photo(photo_id)
+    if photo is None:
+        abort(404)
+    item = _item_or_404(photo["item_id"])
+    back = url_for("main.item_detail", item_id=item["id"]) + "#photos"
+    catalog_id = item.get("catalog_id")
+    if not catalog_id or r.get_catalog_item(catalog_id) is None:
+        flash("Link this piece to a catalog entry first (Edit → Look up in catalog).", "error")
+        return redirect(back)
+    if any(photos.same_content(_upload_dir(), photo["filename"], existing["filename"])
+           for existing in r.list_catalog_photos(catalog_id)):
+        flash("That photo is already one of the catalog entry's reference photos.", "error")
+        return redirect(back)
+    try:
+        filename = photos.copy_photo(_upload_dir(), photo["filename"])
+    except photos.PhotoError as exc:
+        flash(str(exc), "error")
+        return redirect(back)
+    try:
+        new_id = r.add_catalog_photo(catalog_id, filename, photo.get("original_name"), photo.get("caption"))
+    except Exception:
+        photos.delete_photo_file(_upload_dir(), filename)
+        raise
+    if new_id is None:
+        photos.delete_photo_file(_upload_dir(), filename)
+        abort(404)
+    log.info("Copied photo id=%s of item id=%s to catalog id=%s", photo_id, item["id"], catalog_id)
+    flash("Added to the catalog entry's reference photos.", "success")
+    return redirect(back)
 
 
 @bp.get("/photos/<int:photo_id>")
@@ -789,7 +1024,9 @@ def scan_delete(scan_id: int) -> Any:
 @login_required
 def catalog_search() -> Any:
     query = request.args.get("q", "")
-    results = repo().search_catalog(query) if len(query.strip()) >= 2 else []
+    # The lookup on a piece's form sends the village chosen on the form.
+    village = parse_village(request.args.get("village")) or current_village()
+    results = repo().search_catalog(query, village=village) if len(query.strip()) >= 2 else []
     # owned_count is only in this lookup (for the Add form's "You already own"
     # note); the phone app's catalog download counts from its own copy instead.
     response = jsonify({"results": [
@@ -798,12 +1035,60 @@ def catalog_search() -> Any:
     return response
 
 
+CATALOG_PAGE_SIZE = 100
+
+
 @bp.get("/catalog")
 @login_required
 def catalog_browse() -> Any:
     query = " ".join(request.args.get("q", "").split())[:100]
-    results = repo().search_catalog(query, limit=100) if len(query) >= 2 else []
-    return render_template("catalog.html", query=query, results=results)
+    missing = request.args.get("missing") == "1"
+    owned = request.args.get("owned") == "1"
+    page = parse_positive_int(request.args.get("page")) or 1
+    filtered = missing or owned
+    results: list[dict[str, Any]] = []
+    total = 0
+    if filtered or len(query) >= 2:
+        results, total = repo().browse_catalog(query if len(query) >= 2 else "", missing_photos=missing,
+                                               owned_only=owned, limit=CATALOG_PAGE_SIZE,
+                                               offset=(page - 1) * CATALOG_PAGE_SIZE,
+                                               village=current_village())
+    pages = max(math.ceil(total / CATALOG_PAGE_SIZE), 1)
+
+    def page_url(number: int) -> str:
+        args = {k: v for k, v in (("q", query), ("missing", "1" if missing else ""),
+                                  ("owned", "1" if owned else ""), ("page", str(number))) if v}
+        return f"{url_for('main.catalog_browse')}?{urlencode(args)}"
+
+    return render_template("catalog.html", query=query, results=results, total=total, missing=missing,
+                           owned=owned, filtered=filtered, page=page, pages=pages, page_url=page_url)
+
+
+MAX_BULK_FILES = 500
+
+
+@bp.get("/catalog/bulk")
+@login_required
+def catalog_bulk() -> Any:
+    """Add reference photos to many catalog entries at once, matched by item number."""
+    return render_template("catalog_bulk.html", max_mb=current_app.config["DICKENS"].max_upload_mb,
+                           max_files=MAX_BULK_FILES)
+
+
+@bp.post("/catalog/bulk/match")
+@login_required
+def catalog_bulk_match() -> Any:
+    """Which catalog entries do these filenames name? Nothing is uploaded here."""
+    check_csrf()
+    names = [n[:255] for n in request.form.getlist("name")][:MAX_BULK_FILES]
+    index = catalog_match.index_entries(repo().catalog_for_matching())
+    matches = []
+    for name in names:
+        key, entries = catalog_match.match(name, index)
+        matches.append({"name": name, "key": key, "entries": [_catalog_json(e) for e in entries]})
+    response = jsonify({"matches": matches})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @bp.get("/catalog/<int:catalog_id>")
@@ -813,6 +1098,7 @@ def catalog_entry(catalog_id: int) -> Any:
     entry = r.get_catalog_item(catalog_id)
     if entry is None:
         abort(404)
+    _flash_uploaded()
     return render_template(
         "catalog_entry.html",
         entry=entry,
@@ -828,9 +1114,8 @@ def catalog_photo_add(catalog_id: int) -> Any:
     check_csrf()
     if repo().get_catalog_item(catalog_id) is None:
         abort(404)
-    if not _store_uploads(lambda filename, original: repo().add_catalog_photo(catalog_id, filename, original)):
-        abort(404)
-    return redirect(url_for("main.catalog_entry", catalog_id=catalog_id) + "#photos")
+    result = _store_uploads(lambda filename, original: repo().add_catalog_photo(catalog_id, filename, original))
+    return _uploaded(result, url_for("main.catalog_entry", catalog_id=catalog_id) + "#photos")
 
 
 @bp.post("/catalog/<int:catalog_id>/photos/order")
@@ -889,19 +1174,171 @@ def catalog_photo_delete(photo_id: int) -> Any:
 @bp.get("/storage")
 @login_required
 def storage() -> Any:
-    rows = repo().storage_summary()
-    for row in rows:
-        args = {c: row[c] for c in STORAGE_COLUMNS if row[c]}
-        args = {**args, "exact_storage": "yes"} if args else {"unstored": "yes"}
-        args["sort"] = "storage"
-        row["href"] = f"{url_for('main.item_list')}?{urlencode(args)}"
-    return render_template("storage.html", rows=rows)
+    tree = _place_tree()
+    village = current_village()
+    totals: dict[int, dict[str, int]] = {}
+    for row, _depth in tree.walk(village=village):
+        sub = tree.descendants(int(row["id"]))
+        totals[int(row["id"])] = {
+            key: sum(int(tree.by_id[i].get(key) or 0) for i in sub) for key in ("items", "displayed", "extras")}
+    return render_template("storage.html", tree=tree, roots=tree.roots(village), totals=totals,
+                           unplaced=repo().count_unplaced(village))
+
+
+def _place_or_404(place_id: int) -> dict[str, Any]:
+    place = _place_tree().get(place_id)
+    if place is None:
+        abort(404)
+    return place
+
+
+def _place_form_values(place: dict[str, Any]) -> dict[str, str]:
+    return {"name": place["name"], "kind": place.get("kind") or "",
+            "parent_id": str(place["parent_id"]) if place.get("parent_id") else "",
+            "is_display": "1" if place.get("is_display") else "", "notes": place.get("notes") or ""}
+
+
+@bp.get("/places/<int:place_id>")
+@login_required
+def place_detail(place_id: int) -> Any:
+    tree = _place_tree()
+    place = _place_or_404(place_id)
+    contents = repo().place_contents(tree.descendants(place_id))
+    return render_template("place_detail.html", place=place, tree=tree, contents=contents,
+                           depth=tree.depth(place_id),
+                           children=[tree.by_id[c] for c in tree.children.get(place_id, [])])
+
+
+def _place_form_page(place: dict[str, Any] | None, form: Any, errors: dict[str, str], status: int = 200) -> Any:
+    tree = _place_tree()
+    # A place can't move inside itself or a place within it, or into another village.
+    excluded = set(tree.descendants(int(place["id"]))) if place else set()
+    if place:
+        village = tree.village_of(int(place["id"]))
+    else:  # "Add a place inside" from a place's page: the parent's village
+        village = tree.village_of(parse_positive_int(str(form.get("parent_id") or ""))) or current_village()
+    parents = [(pid, text) for pid, text in tree.options(village=village) if pid not in excluded]
+    return render_template("place_form.html", place=place, form=form, errors=errors, parents=parents,
+                           kinds=KIND_SUGGESTIONS, village=village), status
+
+
+@bp.route("/places/new", methods=["GET", "POST"])
+@login_required
+def place_new() -> Any:
+    if request.method == "GET":
+        parent_id = parse_positive_int(request.args.get("parent"))
+        parent = _place_tree().get(parent_id)
+        form = {"parent_id": str(parent_id) if parent else "",
+                "is_display": "1" if parent and parent.get("is_display") else ""}
+        return _place_form_page(None, form, {})
+    check_csrf()
+    data, errors = parse_place_form(request.form)
+    data["village"] = current_village()  # a place inside another takes its parent's village
+    tree = _place_tree()
+    if data["parent_id"] is not None and data["parent_id"] not in tree:
+        errors["parent_id"] = "That place no longer exists; choose another."
+    elif data["parent_id"] is not None and tree.depth(data["parent_id"]) >= MAX_DEPTH:
+        errors["parent_id"] = f"Places can be nested at most {MAX_DEPTH} levels deep."
+    if not errors:
+        try:
+            new_id = repo().create_place(data)
+        except DuplicatePlace:
+            errors["name"] = "There is already a place with this name there."
+        else:
+            if new_id is None:
+                errors["parent_id"] = "That place no longer exists; choose another."
+            else:
+                flash(f"Added “{data['name']}”.", "success")
+                return redirect(url_for("main.place_detail", place_id=new_id))
+    return _place_form_page(None, request.form, errors, 400)
+
+
+@bp.route("/places/<int:place_id>/edit", methods=["GET", "POST"])
+@login_required
+def place_edit(place_id: int) -> Any:
+    place = repo().get_place(place_id)
+    if place is None:
+        abort(404)
+    if request.method == "GET":
+        return _place_form_page(place, _place_form_values(place), {})
+    check_csrf()
+    data, errors = parse_place_form(request.form)
+    if not errors:
+        try:
+            problem = repo().update_place(place_id, data)
+        except DuplicatePlace:
+            errors["name"] = "There is already a place with this name there."
+        else:
+            if problem == "missing":
+                abort(404)
+            if problem:
+                errors["is_display" if "display spot" in problem else "parent_id"] = problem
+            else:
+                flash("Place saved.", "success")
+                return redirect(url_for("main.place_detail", place_id=place_id))
+    return _place_form_page(place, request.form, errors, 400)
+
+
+@bp.post("/places/<int:place_id>/delete")
+@login_required
+def place_delete(place_id: int) -> Any:
+    check_csrf()
+    place = _place_or_404(place_id)
+    problem = repo().delete_place(place_id)
+    if problem == "missing":
+        abort(404)
+    if problem:
+        flash(problem, "error")
+        return redirect(url_for("main.place_detail", place_id=place_id))
+    flash(f"Deleted “{place['name']}”.", "success")
+    parent = place.get("parent_id")
+    return redirect(url_for("main.place_detail", place_id=parent) if parent else url_for("main.storage"))
 
 
 @bp.get("/summary")
 @login_required
 def summary() -> Any:
-    return render_template("summary.html", summary=repo().collection_summary())
+    summary_data = repo().collection_summary(current_village())
+    settings = money_settings()
+    rows = summary_data.get("money", [])
+    by_category = {
+        category: {field: money.total([r for r in rows if r["category"] == category], field, settings)
+                   for field in ("total_paid", "total_value")}
+        for category in {r["category"] for r in rows}
+    }
+    overall = {field: money.total(rows, field, settings) for field in ("total_paid", "total_value")}
+    return render_template("summary.html", summary=summary_data, money_overall=overall,
+                           money_by_category=by_category)
+
+
+# -- settings ------------------------------------------------------------------
+
+
+def _settings_form(settings: money.MoneySettings) -> dict[str, str]:
+    return {"currency": settings.currency,
+            "usd_cad_rate": f"{settings.usd_cad_rate.normalize():f}" if settings.usd_cad_rate else ""}
+
+
+@bp.route("/settings", methods=["GET", "POST"])
+@login_required
+def settings_page() -> Any:
+    current = money_settings()
+    if request.method == "GET":
+        return render_template("settings.html", form=_settings_form(current), errors={}, settings=current)
+    check_csrf()
+    data, errors = parse_settings_form(request.form)
+    if errors:
+        return render_template("settings.html", form=request.form, errors=errors, settings=current), 400
+    values: dict[str, str | None] = {"currency": data["currency"]}
+    rate = data["usd_cad_rate"]
+    if rate is None:
+        values.update(usd_cad_rate=None, usd_cad_rate_set_on=None)
+    elif rate != current.usd_cad_rate:
+        values.update(usd_cad_rate=f"{rate.normalize():f}", usd_cad_rate_set_on=dt.date.today().isoformat())
+    repo().save_settings(values)
+    log.info("Site currency set to %s", data["currency"])
+    flash("Settings saved.", "success")
+    return redirect(url_for("main.settings_page"))
 
 
 # -- export ------------------------------------------------------------------

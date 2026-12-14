@@ -328,13 +328,146 @@ test("list search: item numbers typed without the dot match, words never match o
   assert.equal(m.itemNumberDigits("tub 3"), null);
 });
 
-test("owned count on the phone: pieces linked to the entry, with the website's wording", () => {
-  const items = [{ local: { catalog_id: 7 } }, { local: { catalog_id: "7" } }, { local: { catalog_id: 8 } },
-    { local: { catalog_id: null } }];
-  assert.equal(m.ownedCount(items, 7), 2);
-  assert.equal(m.ownedCount(items, 9), 0);
-  assert.equal(m.ownedCount(items, null), 0);
+test("owned count on the phone: that village's pieces linked to the entry, with the website's wording", () => {
+  const items = [{ local: { catalog_id: 7 } }, { local: { catalog_id: "7", village: "dickens" } },
+    { local: { catalog_id: 7, village: "holy-land" } }, { local: { catalog_id: 8 } }, { local: { catalog_id: null } }];
+  assert.equal(m.ownedCount(items, 7, "dickens"), 2); // a piece from before villages is Dickens' Village
+  assert.equal(m.ownedCount(items, 7, "holy-land"), 1);
+  assert.equal(m.ownedCount(items, 9, "dickens"), 0);
+  assert.equal(m.ownedCount(items, null, "dickens"), 0);
   assert.equal(m.ownedLabel(2), "You own 2");
   assert.equal(m.ownedNote(0), "");
   assert.equal(m.ownedNote(1), "You already own 1 of these. You can still add another.");
+});
+
+test("place paths, labels and pickers", () => {
+  const t = m.placeTree([
+    { id: 1, parent_id: null, name: "Garage", kind: null, is_display: false },
+    { id: 2, parent_id: 1, name: "10", kind: "Cabinet", is_display: false },
+    { id: 3, parent_id: 1, name: "2", kind: "Cabinet", is_display: false },
+    { id: 4, parent_id: 3, name: "Drawer 3", kind: "Drawer", is_display: false },
+    { id: 5, parent_id: null, name: "Mantel", kind: null, is_display: true },
+  ]);
+  assert.equal(t.pathText(4), "Garage › Cabinet 2 › Drawer 3");
+  assert.equal(t.pathText(null), "");
+  assert.equal(t.pathText(99), "");
+  assert.deepEqual(t.options(false).map((o) => o.id), [1, 3, 4, 2]); // Cabinet 2 before Cabinet 10
+  assert.deepEqual(t.options(true), [{ id: 5, text: "Mantel" }]);
+  assert.equal(t.options().length, 5);
+  assert.equal(m.placeLabel({ name: "3", kind: "Tub" }), "Tub 3");
+  assert.equal(m.placeLabel({ name: "Tub 3", kind: "tub" }), "Tub 3");
+});
+
+test("a place loop in bad data does not hang", () => {
+  const t = m.placeTree([{ id: 1, parent_id: 2, name: "A" }, { id: 2, parent_id: 1, name: "B" }]);
+  assert.ok(t.path(1).length <= 2);
+});
+
+test("an edit an older app version left in Location/Tub/Tray is still sent", () => {
+  const F = m.ITEM_FIELDS;
+  const old = { key: "s-7", id: 7, client_uuid: null, server: { storage_tub: "1", version: 1 },
+    local: { name: "Mill", storage_tub: "2" }, dirty: { storage_tub: "1" }, conflict: null, error: null };
+  const merged = m.withServer(old, { id: 7, version: 2, name: "Mill", storage_place_id: 4, storage_tub: "1" }, F);
+  assert.deepEqual(m.patchPayload(merged), { base: { storage_tub: "1" }, changes: { storage_tub: "2" } });
+  const done = m.afterPatch(merged, { storage_tub: "2" }, { id: 7, version: 3, name: "Mill", storage_place_id: 9 }, F);
+  assert.deepEqual(done.dirty, {});
+  assert.equal(done.local.storage_place_id, 9);
+});
+
+test("villages: pieces and places without one are Dickens' Village", () => {
+  assert.equal(m.villageOf({}), "dickens");
+  assert.equal(m.villageOf({ village: "holy-land" }), "holy-land");
+  assert.ok(m.ITEM_FIELDS.includes("village"));
+});
+
+test("place options can be limited to one village", () => {
+  const tree = m.placeTree([
+    { id: 1, parent_id: null, name: "Garage", kind: null, is_display: false },            // from before villages
+    { id: 2, parent_id: 1, name: "1", kind: "Tub", is_display: false },
+    { id: 3, parent_id: null, name: "Garage", kind: null, is_display: false, village: "holy-land" },
+    { id: 4, parent_id: 3, name: "1", kind: "Tub", is_display: false, village: "holy-land" },
+    { id: 5, parent_id: null, name: "Mantel", kind: null, is_display: true, village: "holy-land" },
+  ]);
+  assert.deepEqual(tree.options(false, "dickens").map((o) => o.id), [1, 2]);
+  assert.deepEqual(tree.options(false, "holy-land").map((o) => o.id), [3, 4]);
+  assert.deepEqual(tree.options(true, "holy-land").map((o) => o.id), [5]);
+  assert.equal(tree.options(false).length, 4);
+});
+
+test("catalog search keeps a village's lists and the lists for every village", () => {
+  const entries = [
+    { id: 1, item_number: "56.59757", name: "Little Town Of Bethlehem", village: "holy-land" },
+    { id: 2, item_number: "56.65005", name: "Christmas Carol Cottage", village: "dickens" },
+    { id: 3, item_number: "56.59960", name: "Village Double Street Lamps", village: null },
+  ];
+  assert.deepEqual(m.searchCatalog(entries, "56.5", 15, "holy-land").map((e) => e.id), [1, 3]);
+  assert.deepEqual(m.searchCatalog(entries, "56.", 15, "dickens").map((e) => e.id), [3, 2]);
+  assert.deepEqual(m.searchCatalog(entries, "56.").map((e) => e.id).sort(), [1, 2, 3]);
+});
+
+// ---- photo captions edited on the phone ----
+const withPhotos = (...photos) => ({ key: "s-7", id: 7, photos });
+
+test("editing a caption records what it started from, once", () => {
+  let rec = withPhotos({ id: 1, client_uuid: null, caption: "Front" });
+  rec = m.editPhotoCaption(rec, 1, "  Front,   lamp lit ");
+  rec = m.editPhotoCaption(rec, 1, "Front, lamp lit, snow");
+  assert.deepEqual(rec.photos[0], { id: 1, client_uuid: null, caption: "Front, lamp lit, snow", captionBase: "Front" });
+  assert.deepEqual(m.captionCounts(rec), { pending: 1, attention: 0 });
+  assert.deepEqual(m.captionPayload(rec.photos[0]), { base: "Front", caption: "Front, lamp lit, snow" });
+  // changing it back means nothing to send
+  rec = m.editPhotoCaption(rec, 1, "Front ");
+  assert.equal("captionBase" in rec.photos[0], false);
+  assert.deepEqual(m.captionCounts(rec), { pending: 0, attention: 0 });
+});
+
+test("clearing a caption sends null", () => {
+  const rec = m.editPhotoCaption(withPhotos({ id: 1, caption: "Front" }), 1, "   ");
+  assert.deepEqual(m.captionPayload(rec.photos[0]), { base: "Front", caption: null });
+});
+
+test("a saved caption takes the server's form, unless edited again meanwhile", () => {
+  let rec = m.editPhotoCaption(withPhotos({ id: 1, caption: null }), 1, "Front");
+  const saved = m.afterCaptionSaved(rec, 1, "Front", { id: 1, caption: "Front" });
+  assert.deepEqual(saved.photos[0], { id: 1, caption: "Front" });
+  rec = m.editPhotoCaption(rec, 1, "Back");   // typed again while the request was out
+  const later = m.afterCaptionSaved(rec, 1, "Front", { id: 1, caption: "Front" });
+  assert.deepEqual(later.photos[0], { id: 1, caption: "Back", captionBase: "Front" });
+});
+
+test("a conflict needs attention and either choice resolves it", () => {
+  let rec = m.editPhotoCaption(withPhotos({ id: 1, caption: null }), 1, "Mine");
+  rec = m.afterCaptionConflict(rec, 1, { id: 1, caption: "Theirs" });
+  assert.deepEqual(m.captionCounts(rec), { pending: 0, attention: 1 });
+  assert.deepEqual(rec.photos[0].captionConflict, { mine: "Mine", theirs: "Theirs" });
+  const keepMine = m.resolveCaption(rec, 1, "mine");
+  assert.deepEqual(m.captionPayload(keepMine.photos[0]), { base: "Theirs", caption: "Mine" });
+  assert.deepEqual(m.captionCounts(keepMine), { pending: 1, attention: 0 });
+  const takeTheirs = m.resolveCaption(rec, 1, "theirs");
+  assert.deepEqual(takeTheirs.photos[0], { id: 1, caption: "Theirs" });
+});
+
+test("a snapshot keeps waiting captions and drops photos deleted elsewhere", () => {
+  const local = [
+    { id: 1, caption: "Mine", captionBase: null },
+    { id: 2, caption: "Old" },
+    { id: 3, caption: "Gone soon", captionBase: "x" },
+  ];
+  const server = [{ id: 1, client_uuid: null, caption: null }, { id: 2, client_uuid: null, caption: "Changed elsewhere" },
+    { id: 4, client_uuid: "u", caption: "New" }];
+  assert.deepEqual(m.mergePhotoCaptions(local, server), [
+    { id: 1, client_uuid: null, caption: "Mine", captionBase: null },
+    { id: 2, client_uuid: null, caption: "Changed elsewhere" },
+    { id: 4, client_uuid: "u", caption: "New" },
+  ]);
+  // once the server has the phone's caption, nothing is left to send
+  assert.deepEqual(m.mergePhotoCaptions(local, [{ id: 1, caption: "Mine" }]), [{ id: 1, client_uuid: null, caption: "Mine" }]);
+});
+
+test("an uploaded photo's entry keeps a caption the retried upload didn't store", () => {
+  assert.deepEqual(m.uploadedPhotoEntry({ id: 9, client_uuid: "u", caption: "Back" }, " Back "),
+    { id: 9, client_uuid: "u", caption: "Back" });
+  assert.deepEqual(m.uploadedPhotoEntry({ id: 9, client_uuid: "u", caption: "Back" }, "Back, snow"),
+    { id: 9, client_uuid: "u", caption: "Back, snow", captionBase: "Back" });
+  assert.deepEqual(m.uploadedPhotoEntry({ id: 9, client_uuid: "u" }, ""), { id: 9, client_uuid: "u", caption: null });
 });

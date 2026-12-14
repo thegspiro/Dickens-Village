@@ -34,6 +34,13 @@ h3 { font-size: 1rem; margin: 1.25rem 0 .5rem; }
 .site-header .button { background: var(--accent-ink); color: var(--accent); }
 .site-header button.link { color: var(--accent-ink); }
 
+/* Village switcher: one button per village, the current one filled in. */
+.village-switch { display: inline-flex; border: 1px solid var(--accent-ink); border-radius: 6px; overflow: hidden; }
+.village-switch button { margin: 0; border-radius: 0; background: transparent; color: var(--accent-ink);
+  font-weight: normal; padding: .3rem .7rem; }
+.village-switch button.current { background: var(--accent-ink); color: var(--accent); font-weight: 600; }
+.village-switch button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -4px; }
+
 main { max-width: 1200px; margin: 0 auto; padding: 1.25rem; }
 
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.25rem; margin-bottom: 1.25rem; }
@@ -115,6 +122,11 @@ button.small { padding: .3rem .6rem; font-size: .8rem; margin: 0; min-height: 0;
 button.secondary { background: #ece6dc; color: var(--ink); }
 .photos .photo[draggable="true"] { cursor: grab; }
 .photos .photo.dragging { opacity: .45; }
+/* Touch reordering: no "save image" callout on a long press; the lifted photo stands out. */
+.photos.reorderable img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.photos .photo.lifted { opacity: .85; transform: scale(1.05); box-shadow: 0 6px 18px rgba(0, 0, 0, .25);
+  border-radius: 6px; position: relative; z-index: 2; }
+.photos.is-dragging .photo:not(.lifted) { transition: transform .15s; }
 .cover-thumb { width: 44px; height: 33px; object-fit: contain; background: #f3efe8; border: 1px solid var(--line);
   border-radius: 4px; vertical-align: middle; margin-right: .5rem; }
 @media (max-width: 520px) { .photos { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; } }
@@ -167,7 +179,6 @@ dialog.viewer.zoomed .viewer-image { max-width: none; max-height: none; cursor: 
 .catalog-linked label.check { margin: 0; }
 /* "You already own N of these": a note, not a warning (adding another copy is fine). */
 .catalog-owned { margin: -.5rem 0 1rem; padding: .45rem .7rem; background: #e7eef8; color: #24466f; border-radius: 6px; }
-.badge-owned { background: var(--ok-bg); color: var(--ok-ink); }
 .combo-owned { color: var(--ok-ink); font-weight: 600; }
 .combo-number { font-weight: 600; color: var(--accent); }
 .thumb-cell { width: 64px; }
@@ -250,3 +261,54 @@ model-viewer.scan-viewer { display: block; width: 100%; height: 360px; backgroun
 .scan figcaption { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: baseline; margin-top: .35rem; }
 .scan-status.error { color: var(--err-ink); }
 @media (max-width: 720px) { model-viewer.scan-viewer { height: 300px; } }
+
+/* Photo upload queue (static/uploader.mjs). */
+form.uploader { border: 2px dashed transparent; border-radius: 8px; padding: .25rem; transition: border-color .15s, background .15s; }
+form.uploader.drop-target { border-color: var(--accent); background: #fbf6ef; }
+.uploader-hint { margin-top: .4rem; }
+.upload-queue { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .5rem; }
+.upload-item { display: grid; grid-template-columns: 64px 1fr auto; gap: .6rem; align-items: center;
+  padding: .4rem; border: 1px solid var(--line); border-radius: 6px; }
+.upload-preview { width: 64px; height: 48px; object-fit: contain; background: #f3efe8; border-radius: 4px; }
+.upload-info { min-width: 0; display: grid; gap: .2rem; font-size: .85rem; }
+.upload-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-bar { width: 100%; height: .5rem; }
+.upload-item.uploaded .upload-note { color: #2e6b34; }
+.upload-item.failed { border-color: var(--err-ink); }
+.upload-item.failed .upload-note { color: var(--err-ink); }
+.upload-item.failed .upload-bar { display: none; }
+
+
+/* Catalog page filters and "no photo yet" placeholder. */
+.catalog-filters { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: .6rem; }
+.catalog-filters label.check { margin: 0; }
+.thumb-missing { display: flex; align-items: center; justify-content: center; width: 56px; height: 56px;
+  border: 1px dashed var(--line); border-radius: 4px; color: var(--muted); font-size: 1.4rem; text-decoration: none; }
+
+/* Bulk catalog photos (static/catalog-bulk.mjs). */
+.bulk-examples { margin: .25rem 0 .75rem; padding-left: 1.2rem; }
+.bulk-drop { border: 2px dashed var(--line); border-radius: 8px; padding: 1rem; display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
+.bulk-drop.drop-target { border-color: var(--accent); background: #fbf6ef; }
+.bulk-drop .button { margin: 0; }
+.bulk-status { min-height: 1.2em; margin: .75rem 0; }
+.bulk-rows tr.unmatched td { color: var(--muted); }
+.bulk-rows tr.needs-choice td { background: #fff8e1; }
+.bulk-rows tr.uploaded .upload-note { color: #2e6b34; }
+.bulk-rows tr.failed .upload-note { color: var(--err-ink); }
+.bulk-rows select { max-width: 100%; }
+.bulk-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+
+/* Storage places */
+.place-tree, .place-tree ul { list-style: none; margin: 0; padding: 0; }
+.place-tree ul { padding-left: 1.25rem; border-left: 1px solid var(--line); margin-left: .35rem; }
+.place-tree li { padding: .3rem 0 0; }
+.breadcrumbs { font-size: .9rem; margin-bottom: .5rem; color: var(--muted); overflow-wrap: anywhere; }
+
+/* Phone app: caption editing on photos. */
+.caption-edit { margin-top: .3rem; font-size: .85rem; }
+.caption-edit figcaption { margin: 0 0 .15rem; }
+.caption-note { display: block; font-size: .8rem; }
+.caption-note.warn { color: #6b4f0d; }
+.caption-form { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.caption-form input { flex: 1 1 100%; min-width: 0; }
+.caption-attention .upload-preview { display: block; margin-bottom: .5rem; }

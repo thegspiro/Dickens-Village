@@ -26,13 +26,31 @@ var LABELS = {
   year_introduced: "Year introduced", year_retired: "Year retired", condition_grade: "Condition",
   condition_checked_on: "Last checked", has_original_box: "Original box", has_sleeve: "Sleeve",
   condition_notes: "Condition notes", storage_location: "Location", storage_tub: "Tub", storage_tray: "Tray",
+  storage_place_id: "Stored in", display_place_id: "Display spot",
   on_display: "Currently on display", height_in: "Height", width_in: "Width", depth_in: "Depth",
   box_height_in: "Box height", box_width_in: "Box width", box_depth_in: "Box depth",
   purchase_date: "Purchase date", price_paid: "Price paid ($)", purchased_from: "Bought from",
   estimated_value: "Estimated value ($)", notes: "Notes", catalog_id: "Catalog link",
-  description: "Description", quantity: "Quantity",
+  description: "Description", quantity: "Quantity", village: "Village", currency: "Amounts are in",
 };
-var NUMBER_FIELDS = ["year_introduced", "year_retired", "quantity", "catalog_id"];
+var CURRENCIES = { USD: "US dollars", CAD: "Canadian dollars" };
+var NUMBER_FIELDS = ["year_introduced", "year_retired", "quantity", "catalog_id", "storage_place_id",
+  "display_place_id"];
+var places = m.placeTree([]);
+var village = m.DEFAULT_VILLAGE; // the village the list and new pieces are in, kept on this phone
+
+async function loadPlaces() {
+  places = m.placeTree(await db.getMeta("places", []));
+  var session = await db.getMeta("session", null); // refreshed by every sync
+  if (session && session.money && CURRENCIES[session.money.currency]) siteCurrency = session.money.currency;
+  var saved = await db.getMeta("village", m.DEFAULT_VILLAGE);
+  village = villageNames()[saved] ? saved : m.DEFAULT_VILLAGE;
+}
+
+/* The server's village names (an older server sends none). */
+function villageNames() {
+  return choices.villages || m.VILLAGES;
+}
 var BOOL_FIELDS = ["has_original_box", "has_sleeve", "on_display"];
 
 /* ---- tiny DOM helper ---------------------------------------------------- */
@@ -79,18 +97,21 @@ function uuid() {
 
 /* ---- formatting --------------------------------------------------------- */
 
-function money(v) {
+/* The site currency chosen on the full site's Settings page (USD until the server says otherwise). */
+var siteCurrency = "USD";
+
+/* An amount as it was entered, labelled with its currency unless it is the usual US dollars. */
+function money(v, currency) {
   if (v === null || v === undefined || v === "") return "—";
   var n = Number(v);
-  return isNaN(n) ? String(v) : "$" + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  if (isNaN(n)) return String(v);
+  var cur = currency || "USD";
+  var prefix = cur === "USD" && siteCurrency === "USD" ? "$" : cur === "CAD" ? "CA$" : "US$";
+  return prefix + n.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
 function storageText(v) {
-  var parts = [];
-  if (v.storage_location) parts.push(v.storage_location);
-  if (v.storage_tub) parts.push("Tub " + v.storage_tub);
-  if (v.storage_tray) parts.push("Tray " + v.storage_tray);
-  return parts.length ? parts.join(" › ") : "Not assigned";
+  return places.pathText(v.storage_place_id) || "Not assigned";
 }
 
 function dims(a, b, c) {
@@ -106,6 +127,9 @@ function displayValue(field, v) {
   if (BOOL_FIELDS.indexOf(field) !== -1) return v ? "Yes" : "No";
   if (field === "category") return choices.categories[v] || v;
   if (field === "condition_grade") return choices.conditions[v] || v;
+  if (field === "village") return villageNames()[v] || v;
+  if (field === "currency") return CURRENCIES[v] || v;
+  if (field === "storage_place_id" || field === "display_place_id") return places.pathText(v) || "(a place not on this phone)";
   return String(v);
 }
 
@@ -115,9 +139,51 @@ function badge(grade) {
 }
 
 function syncBadge(rec) {
-  if (m.needsAttention(rec)) return h("span", { class: "badge badge-warn" }, "Needs attention");
-  if (m.isPending(rec)) return h("span", { class: "badge badge-pending" }, "Not synced yet");
+  var captions = m.captionCounts(rec);
+  if (m.needsAttention(rec) || captions.attention) return h("span", { class: "badge badge-warn" }, "Needs attention");
+  if (m.isPending(rec) || captions.pending) return h("span", { class: "badge badge-pending" }, "Not synced yet");
   return null;
+}
+
+/* A caption is being edited: a finished background sync mustn't redraw the screen under it. */
+var editingCaption = false;
+
+/*
+ * A photo's caption with an "Edit caption" link that turns into a small form.
+ * save(text) stores the new caption on the phone; it syncs later.
+ */
+function captionEditor(caption, note, save) {
+  var box = h("div", { class: "caption-edit" });
+  function show() {
+    editingCaption = false;
+    while (box.firstChild) box.removeChild(box.firstChild);
+    append(box, [
+      caption ? h("figcaption", null, caption) : null,
+      note,
+      h("button", { type: "button", class: "link caption-edit-open", onclick: edit }, caption ? "Edit caption" : "Add caption"),
+    ]);
+  }
+  function edit() {
+    editingCaption = true;
+    while (box.firstChild) box.removeChild(box.firstChild);
+    var input = h("input", { type: "text", maxlength: 300, value: caption || "", "aria-label": "Caption",
+      placeholder: "e.g. chip on the left eave" });
+    var form = h("form", { class: "caption-form" }, input,
+      h("button", { type: "submit", class: "small" }, "Save"), " ",
+      h("button", { type: "button", class: "small secondary", onclick: show }, "Cancel"));
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      editingCaption = false;
+      await save(input.value);
+      await refreshPill();
+      route();
+      syncSoon();
+    });
+    box.appendChild(form);
+    input.focus();
+  }
+  show();
+  return box;
 }
 
 /* ---- sync status pill --------------------------------------------------- */
@@ -178,17 +244,18 @@ async function listView(params) {
   });
   var q = (params.get("q") || "").toLowerCase();
   var cat = params.get("category") || "";
+  items = items.filter(function (r) { return m.villageOf(r.local) === village; });
   var shown = items.filter(function (r) {
     var v = r.local;
     if (cat && v.category !== cat) return false;
     if (!q) return true;
-    return [v.name, v.item_number, v.series, v.storage_location, v.storage_tub, v.storage_tray]
+    return [v.name, v.item_number, v.series, places.pathText(v.storage_place_id)]
       .some(function (x) { return x && String(x).toLowerCase().indexOf(q) !== -1; })
       || m.itemNumberMatches(v.item_number, q);
   });
   var lastSync = await db.getMeta("lastSync", null);
 
-  var search = h("input", { type: "search", value: params.get("q") || "", placeholder: "Name, number, tub…",
+  var search = h("input", { type: "search", value: params.get("q") || "", placeholder: "Name, number, place…",
     "aria-label": "Search your pieces" });
   var catSel = h("select", { "aria-label": "Category" }, h("option", { value: "" }, "All categories"),
     Object.keys(choices.categories).map(function (k) {
@@ -202,10 +269,17 @@ async function listView(params) {
   }
   search.addEventListener("change", apply);
   catSel.addEventListener("change", apply);
+  var names = villageNames();
+  var villageSel = h("select", { "aria-label": "Village", class: "village-select", onchange: async function () {
+    await db.setMeta("village", villageSel.value);
+    location.hash = "#/";
+    route();
+  } }, Object.keys(names).map(function (k) { return h("option", { value: k, selected: k === village }, names[k]); }));
 
   return [
     h("div", { class: "title-row" }, h("h1", null, "My collection ", h("span", { class: "muted" }, "(" + items.length + ")")),
       h("a", { class: "button", href: "#/new" }, "Add piece")),
+    h("div", { class: "card offline-filters" }, villageSel),
     h("div", { class: "card offline-filters" }, search, catSel),
     !items.length && !lastSync ? h("p", { class: "card" },
       "Nothing is stored on this phone yet. Open the app once while you're online so it can copy your collection.") : null,
@@ -280,6 +354,7 @@ async function pieceView(key) {
   var catalog = v.catalog_id ? await db.get("catalog", Number(v.catalog_id)) : null;
 
   var rows = [
+    ["Village", villageNames()[m.villageOf(v)] || m.villageOf(v)],
     ["Item number", v.item_number || "—"],
     catalog ? ["Catalog listing", (catalog.item_number || "No number") + " · " + catalog.name +
       (catalog.srp_usd ? " · original retail $" + catalog.srp_usd : "")] : null,
@@ -290,10 +365,11 @@ async function pieceView(key) {
     ["Box / sleeve", (v.has_original_box ? "Original box" : "No box") + " · " + (v.has_sleeve ? "Sleeve" : "No sleeve")],
     (v.height_in || v.width_in || v.depth_in) ? ["Size", dims(v.height_in, v.width_in, v.depth_in)] : null,
     (v.box_height_in || v.box_width_in || v.box_depth_in) ? ["Box size", dims(v.box_height_in, v.box_width_in, v.box_depth_in)] : null,
-    ["Storage", storageText(v), v.on_display ? " · On display" : ""],
+    ["Stored in", storageText(v), v.on_display ? " · On display" : ""],
+    v.display_place_id ? ["Display spot", places.pathText(v.display_place_id)] : null,
     ["Purchased", v.purchase_date || "—", v.purchased_from ? " from " + v.purchased_from : ""],
-    ["Price paid", money(v.price_paid)],
-    ["Estimated value", money(v.estimated_value)],
+    ["Price paid", money(v.price_paid, v.currency)],
+    ["Estimated value", money(v.estimated_value, v.currency)],
     v.notes ? ["Notes", v.notes] : null,
   ].filter(Boolean);
 
@@ -304,7 +380,8 @@ async function pieceView(key) {
         caption: p.caption || "", alt: "Photo of " + (v.name || "piece"),
         download: navigator.onLine ? "/photos/" + Number(p.id) : null };
     }).concat(pending.map(function (p) {
-      return { src: URL.createObjectURL(p.blob), caption: "Waiting to upload", alt: "Photo waiting to upload" };
+      return { src: URL.createObjectURL(p.blob), caption: p.caption ? p.caption + " (waiting to upload)" : "Waiting to upload",
+        alt: "Photo waiting to upload" };
     }));
   }
 
@@ -326,7 +403,9 @@ async function pieceView(key) {
       extras.length ? h("ul", { class: "links" }, extras.map(function (e) {
         return h("li", null, h("a", { href: "#/piece/" + encodeURIComponent(key) + "/extra/" + encodeURIComponent(e.key) },
           e.local.description), " ", h("span", { class: "muted" }, "×" + (e.local.quantity || 1)), " ",
-          badge(e.local.condition_grade), " ", syncBadge(e));
+          badge(e.local.condition_grade), " ",
+          e.local.storage_place_id ? h("span", { class: "muted" }, places.pathText(e.local.storage_place_id)) : null,
+          " ", syncBadge(e));
       })) : h("p", { class: "muted" }, "No extras recorded."),
       h("a", { class: "button", href: "#/piece/" + encodeURIComponent(key) + "/extra/new" }, "Add extra")),
     h("section", { class: "card" },
@@ -341,7 +420,15 @@ async function pieceView(key) {
             } }, h("img", { src: thumb, alt: p.caption || "Photo of " + (v.name || "piece"), loading: "lazy",
               onerror: function (e) { e.target.replaceWith(h("span", { class: "photo-missing" }, "Shows when online")); } })),
             i === 0 && rec.photos.length > 1 ? h("span", { class: "badge cover-badge" }, "Cover") : null,
-            p.caption ? h("figcaption", null, p.caption) : null);
+            captionEditor(p.caption,
+              m.captionNeedsAttention(p) ? h("a", { class: "caption-note warn", href: "#/attention" },
+                p.captionError ? "Caption refused: see Needs attention" : "Caption changed elsewhere: choose in Needs attention")
+                : m.captionPending(p) ? h("span", { class: "caption-note muted" }, "Caption not synced yet") : null,
+              function (text) {
+                return db.update("items", key, function (current) {
+                  return current ? m.editPhotoCaption(current, p.id, text) : undefined;
+                });
+              }));
         }),
         pending.map(function (p, j) {
           var url = URL.createObjectURL(p.blob);
@@ -349,7 +436,12 @@ async function pieceView(key) {
             e.preventDefault();
             openViewer(viewerItems(), (rec.photos || []).length + j, e.currentTarget);
           } }, h("img", { src: url, alt: "Photo waiting to upload", onload: function () { URL.revokeObjectURL(url); } })),
-            h("figcaption", { class: p.error ? "error" : "muted" }, p.error ? p.error.message : "Waiting to upload"),
+            captionEditor(p.caption || null, null, function (text) {
+              return db.update("photos", p.key, function (current) {
+                return current ? Object.assign(current, { caption: m.cleanCaption(text) }) : undefined;
+              });
+            }),
+            h("span", { class: "caption-note " + (p.error ? "error" : "muted") }, p.error ? p.error.message : "Waiting to upload"),
             p.error ? h("button", { type: "button", class: "link", onclick: function () { retryPhoto(p.key); } }, "Try again") : null,
             p.error ? " " : null,
             h("button", { type: "button", class: "link danger", onclick: async function () {
@@ -454,12 +546,11 @@ var FORM = [
     ["year_introduced", "year"], ["year_retired", "year"]]],
   ["Current condition", [["condition_grade", "select-cond"], ["condition_checked_on", "date"],
     ["has_original_box", "check"], ["has_sleeve", "check"], ["condition_notes", "textarea"]]],
-  ["Storage", [["storage_location", "text", false, "dl-location"], ["storage_tub", "text", false, "dl-tub"],
-    ["storage_tray", "text", false, "dl-tray"], ["on_display", "check"]]],
+  ["Storage", [["storage_place_id", "select-place"], ["display_place_id", "select-display"], ["on_display", "check"]]],
   ["Measurements (inches)", [["height_in", "text"], ["width_in", "text"], ["depth_in", "text"],
     ["box_height_in", "text"], ["box_width_in", "text"], ["box_depth_in", "text"]]],
   ["Purchase and value", [["purchase_date", "date"], ["price_paid", "decimal"], ["purchased_from", "text"],
-    ["estimated_value", "decimal"]]],
+    ["estimated_value", "decimal"], ["currency", "select-currency"]]],
   ["Notes", [["notes", "textarea"]]],
 ];
 
@@ -471,7 +562,20 @@ function field(spec, values, errors) {
   if (kind === "check") {
     return h("label", { class: "check" }, h("input", { type: "checkbox", id: id, name: name, checked: Boolean(v) }), " ", LABELS[name]);
   }
-  if (kind === "select-cat" || kind === "select-cond") {
+  if (kind === "select-place" || kind === "select-display" || kind === "select-extra-place") {
+    // Only the places of the piece's village (an extra's values carry its piece's village).
+    var opts = places.options(kind === "select-display", m.villageOf(values));
+    var known = v == null || opts.some(function (o) { return o.id === Number(v); });
+    input = h("select", { id: id, name: name },
+      h("option", { value: "" }, kind === "select-display" ? "None" : kind === "select-extra-place" ? "With the piece" : "Not assigned"),
+      known ? null : h("option", { value: String(v), selected: true }, "(a place not on this phone yet)"),
+      opts.map(function (o) { return h("option", { value: String(o.id), selected: Number(v) === o.id }, o.text); }));
+  } else if (kind === "select-currency") {
+    var current = v || siteCurrency;
+    input = h("select", { id: id, name: name }, Object.keys(CURRENCIES).map(function (k) {
+      return h("option", { value: k, selected: current === k }, CURRENCIES[k]);
+    }));
+  } else if (kind === "select-cat" || kind === "select-cond") {
     var opts = kind === "select-cat" ? choices.categories : choices.conditions;
     input = h("select", { id: id, name: name, required: required },
       h("option", { value: "" }, kind === "select-cat" ? "Choose…" : "Not graded"),
@@ -516,22 +620,11 @@ function validate(values, fields) {
   return errors;
 }
 
-async function suggestions() {
-  var items = await db.all("items");
-  function distinct(f) {
-    var s = {};
-    items.forEach(function (r) { if (r.local[f]) s[r.local[f]] = true; });
-    return Object.keys(s).sort();
-  }
-  return ["storage_location", "storage_tub", "storage_tray"].map(function (f) {
-    return h("datalist", { id: "dl-" + f.replace("storage_", "") }, distinct(f).map(function (x) { return h("option", { value: x }); }));
-  });
-}
-
 async function editView(key) {
   var rec = key ? await db.get("items", key) : null;
   if (key && !rec) return notFound();
-  var values = rec ? Object.assign({}, rec.local) : { catalog_id: null };
+  var values = rec ? Object.assign({}, rec.local) : { catalog_id: null, village: village, currency: siteCurrency };
+  var pieceVillage = m.villageOf(values);
   var catalog = await db.all("catalog");
   var mine = rec ? [] : await db.all("items"); // the "You already own" note is for new pieces only
   var form = h("form", { class: "card", novalidate: true });
@@ -541,7 +634,7 @@ async function editView(key) {
 
   function setLinked(entry) {
     while (linked.firstChild) linked.removeChild(linked.firstChild);
-    owned.textContent = entry && !rec ? m.ownedNote(m.ownedCount(mine, entry.id)) : "";
+    owned.textContent = entry && !rec ? m.ownedNote(m.ownedCount(mine, entry.id, pieceVillage)) : "";
     owned.hidden = !owned.textContent;
     if (!entry) { linked.hidden = true; return; }
     linked.hidden = false;
@@ -552,7 +645,7 @@ async function editView(key) {
 
   var lookup = h("input", { type: "search", placeholder: "Item number, e.g. 56.65005 or 65005", "aria-label": "Look up in catalog",
     autocomplete: "off", oninput: function () {
-      var hits = m.searchCatalog(catalog, lookup.value, 15);
+      var hits = m.searchCatalog(catalog, lookup.value, 15, pieceVillage);
       while (lookupResults.firstChild) lookupResults.removeChild(lookupResults.firstChild);
       hits.forEach(function (e) {
         lookupResults.appendChild(h("li", { role: "option", onclick: function () {
@@ -567,10 +660,10 @@ async function editView(key) {
           lookupResults.hidden = true;
         } }, h("span", { class: "combo-title" }, h("span", { class: "combo-number" }, e.item_number || "No number"), " · ",
           h("strong", null, e.name), " · " + (e.year_issued || "?") + "–" + (e.is_current ? "Current" : e.year_retired || "?")),
-          h("span", { class: "combo-detail" }, (e.list === "accessories" ? "Accessories list" : "Lighted list") +
+          h("span", { class: "combo-detail" }, (e.list_label || (e.list === "accessories" ? "Accessories" : "Lighted")) + " list" +
             (e.parent_name ? " · part of “" + e.parent_name + "”" : ""),
-            rec || !m.ownedCount(mine, e.id) ? null
-              : h("span", { class: "combo-owned" }, " · " + m.ownedLabel(m.ownedCount(mine, e.id))))));
+            rec || !m.ownedCount(mine, e.id, pieceVillage) ? null
+              : h("span", { class: "combo-owned" }, " · " + m.ownedLabel(m.ownedCount(mine, e.id, pieceVillage))))));
       });
       lookupResults.hidden = !hits.length;
     },
@@ -579,6 +672,8 @@ async function editView(key) {
   function build(errors) {
     while (form.firstChild) form.removeChild(form.firstChild);
     append(form, [
+      h("p", { class: "muted" }, villageNames()[pieceVillage] || pieceVillage,
+        rec ? " · Move a piece to another village on the full site." : null),
       catalog.length ? h("section", { class: "catalog-lookup" }, h("label", null, "Look up in catalog"),
         h("div", { class: "combo" }, lookup, lookupResults)) : null,
       linked,
@@ -594,9 +689,10 @@ async function editView(key) {
   build({});
   form.addEventListener("submit", async function (event) {
     event.preventDefault();
-    var fields = m.ITEM_FIELDS.filter(function (f) { return f !== "catalog_id"; });
+    var fields = m.ITEM_FIELDS.filter(function (f) { return f !== "catalog_id" && f !== "village"; });
     var input = readForm(form, fields);
     input.catalog_id = values.catalog_id == null ? null : Number(values.catalog_id);
+    if (!rec) input.village = pieceVillage; // an edit leaves the village alone
     var errors = validate(input, fields);
     if (Object.keys(errors).length) {
       Object.assign(values, input);
@@ -619,7 +715,8 @@ async function editView(key) {
     location.hash = "#/piece/" + encodeURIComponent(saved.key);
     syncSoon();
   });
-  return [h("h1", null, rec ? "Edit “" + (rec.local.name || "") + "”" : "Add a piece"), form, await suggestions()];
+  return [h("h1", null, rec ? "Edit “" + (rec.local.name || "") + "”" : "Add a piece"), form,
+    h("p", { class: "hint" }, "New storage places and display spots are added on the full site (Storage).")];
 }
 
 /* ---- extras --------------------------------------------------------------- */
@@ -630,6 +727,7 @@ async function extraView(itemKey, extraKey) {
   var rec = extraKey === "new" ? null : await db.get("extras", extraKey);
   if (extraKey !== "new" && !rec) return notFound();
   var values = rec ? Object.assign({}, rec.local) : { quantity: 1 };
+  values.village = m.villageOf(item.local); // for the place picker only; not an extra field
   var form = h("form", { class: "card", novalidate: true });
   function build(errors) {
     while (form.firstChild) form.removeChild(form.firstChild);
@@ -639,6 +737,7 @@ async function extraView(itemKey, extraKey) {
       field(["quantity", "year"], values, errors),
       field(["condition_grade", "select-cond"], values, errors),
       field(["notes", "text"], values, errors),
+      field(["storage_place_id", "select-extra-place"], values, errors),
       h("button", { type: "submit" }, rec ? "Save" : "Add extra"), " ",
       h("a", { href: "#/piece/" + encodeURIComponent(itemKey) }, "Cancel"),
     ]);
@@ -674,8 +773,43 @@ async function attentionView() {
   var items = (await db.all("items")).filter(m.needsAttention);
   var extras = (await db.all("extras")).filter(m.needsAttention);
   var photos = (await db.all("photos")).filter(function (p) { return p.error; });
+  var allItems = await db.all("items");
   var itemNames = {};
-  (await db.all("items")).forEach(function (r) { itemNames[r.key] = r.local.name; });
+  allItems.forEach(function (r) { itemNames[r.key] = r.local.name; });
+
+  function captionCard(rec, photo) {
+    var title = "Caption of a photo of " + (rec.local.name || "(no name)");
+    var thumb = h("img", { class: "upload-preview", src: "/photos/" + Number(photo.id) + "/thumb", alt: "" });
+    async function store(fn) {
+      await db.update("items", rec.key, function (current) { return current ? fn(current) : undefined; });
+      await refreshPill();
+      syncSoon();
+      route();
+    }
+    if (photo.captionError) {
+      return h("div", { class: "card caption-attention" }, h("h2", null, title), thumb,
+        h("p", { class: "flash flash-error" }, photo.captionError.message),
+        h("p", null, "This phone's caption: ", h("strong", null, displayValue("caption", photo.caption))),
+        h("button", { type: "button", class: "danger", onclick: function () {
+          store(function (current) { return m.resolveCaption(current, photo.id, "theirs"); });
+        } }, "Discard my caption"));
+    }
+    var name = "cap-" + rec.key + "-" + photo.id;
+    var form = h("form", { class: "card caption-attention" }, h("h2", null, title), thumb,
+      h("p", { class: "muted" }, "Changed on this phone and somewhere else. Which caption should it have?"),
+      h("fieldset", { class: "conflict" }, h("legend", null, "Caption"),
+        h("label", { class: "check" }, h("input", { type: "radio", name: name, value: "mine", checked: true }),
+          " This phone: ", h("strong", null, displayValue("caption", photo.captionConflict.mine))),
+        h("label", { class: "check" }, h("input", { type: "radio", name: name, value: "theirs" }),
+          " Other device: ", h("strong", null, displayValue("caption", photo.captionConflict.theirs)))),
+      h("button", { type: "submit" }, "Save my choice"));
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var choice = form.elements[name].value;
+      store(function (current) { return m.resolveCaption(current, photo.id, choice); });
+    });
+    return form;
+  }
 
   function conflictForm(rec, store, title) {
     var form = h("form", { class: "card" },
@@ -763,6 +897,11 @@ async function attentionView() {
         await db.del("photos", p.key); await refreshPill(); route();
       } }, "Remove this photo")));
   });
+  allItems.forEach(function (r) {
+    (r.photos || []).filter(m.captionNeedsAttention).forEach(function (p) {
+      parts.push(captionCard(r, p));
+    });
+  });
   return [h("h1", null, "Needs attention"),
     parts.length ? parts : h("p", { class: "card" }, "Nothing needs attention. Everything on this phone can sync."),
     h("p", null, h("a", { href: "#/" }, "Back to my collection"))];
@@ -794,12 +933,13 @@ async function route(options) {
   var params = new URLSearchParams(qIndex === -1 ? "" : hash.slice(qIndex + 1));
   var parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   if (background && shownHash === location.hash) {
-    if (FORM_PATH.test(path.replace(/^\//, ""))) return;
+    if (FORM_PATH.test(path.replace(/^\//, "")) || editingCaption) return;
     var active = document.activeElement;
     if (active && root.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return;
   }
   var view;
   try {
+    await loadPlaces();
     if (!parts.length) view = await listView(params);
     else if (parts[0] === "new") view = await editView(null);
     else if (parts[0] === "edit" && parts[1]) view = await editView(parts[1]);
@@ -829,6 +969,7 @@ async function start() {
   db.enableOffline();
   var session = await db.getMeta("session", null);
   if (session && session.choices) choices = session.choices;
+  if (session && session.money && CURRENCIES[session.money.currency]) siteCurrency = session.money.currency;
   // Until the first sync of this visit finishes, don't claim everything is synced.
   renderPill(Object.assign({ state: navigator.onLine ? "syncing" : "offline" }, await countPending()));
   window.addEventListener("hashchange", route);

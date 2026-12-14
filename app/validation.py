@@ -7,6 +7,8 @@ import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Mapping
 
+from .money import CURRENCIES, DEFAULT_CURRENCY, parse_rate
+
 CATEGORIES: dict[str, str] = {
     "building": "Building",
     "figure": "Figure / Person",
@@ -21,6 +23,14 @@ CONDITIONS: dict[str, str] = {
     "poor": "Poor",
     "damaged": "Damaged",
 }
+
+# The villages kept apart in the tracker: each has its own pieces, storage places
+# and reference lists. Matches the ENUMs added by migration 0010.
+VILLAGES: dict[str, str] = {
+    "dickens": "Dickens' Village",
+    "holy-land": "Holy Land Village",
+}
+DEFAULT_VILLAGE = "dickens"  # pieces and places from before villages existed
 
 MIN_YEAR = 1900
 MAX_MONEY = Decimal("99999999.99")  # DECIMAL(10, 2)
@@ -42,6 +52,7 @@ MAX_INCHES = Decimal("999.999")  # DECIMAL(6, 3): keeps eighths and sixteenths o
 
 ITEM_COLUMNS = (
     "category",
+    "village",
     *ITEM_TEXT_FIELDS,
     *ITEM_LONG_TEXT_FIELDS,
     "year_introduced",
@@ -49,14 +60,21 @@ ITEM_COLUMNS = (
     "purchase_date",
     "price_paid",
     "estimated_value",
+    "currency",
     "condition_grade",
     "condition_checked_on",
     *ITEM_BOOL_FIELDS,
     *MEASUREMENT_FIELDS,
     "catalog_id",
+    "storage_place_id",
+    "display_place_id",
 )
 
+# The old free-text storage columns. Since migration 0009 they hold the first
+# three levels of the piece's storage place, kept up to date by the repository;
+# the website doesn't edit them. Older phone app versions may still send them.
 STORAGE_COLUMNS = ("storage_location", "storage_tub", "storage_tray")
+PLACE_FIELDS = ("storage_place_id", "display_place_id")
 
 
 def _text(form: Mapping[str, str], key: str, max_len: int, errors: dict[str, str]) -> str | None:
@@ -199,13 +217,37 @@ def _bool(form: Mapping[str, str], key: str) -> bool:
     return form.get(key, "") in {"1", "on", "true", "yes"}
 
 
-def parse_item_form(form: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, str]]:
-    """Return (clean_data, errors). clean_data has exactly the ITEM_COLUMNS keys."""
+def _place_id(form: Mapping[str, str], key: str, errors: dict[str, str]) -> int | None:
+    raw = form.get(key, "").strip()
+    if not raw:
+        return None
+    value = parse_positive_int(raw)
+    if value is None:
+        errors[key] = "Choose a place from the list."
+    return value
+
+
+def parse_item_form(form: Mapping[str, str], legacy_storage: bool = False,
+                    default_village: str = DEFAULT_VILLAGE,
+                    default_currency: str = DEFAULT_CURRENCY) -> tuple[dict[str, Any], dict[str, str]]:
+    """Return (clean_data, errors). clean_data has exactly the ITEM_COLUMNS keys.
+
+    The storage text columns are read from the form only with legacy_storage
+    (values sent by an older phone app); otherwise they are left blank, and
+    the repository fills them in from the storage place. A form without a
+    village (an older phone app, or a form that doesn't offer the choice)
+    gets default_village; one without a currency (the currency the price paid
+    and estimated value are in) gets default_currency.
+    """
     errors: dict[str, str] = {}
     data: dict[str, Any] = {
         "category": _choice(form, "category", CATEGORIES, errors, required=True),
+        "village": _choice(form, "village", VILLAGES, errors, required=False) or default_village,
     }
     for key, max_len in ITEM_TEXT_FIELDS.items():
+        if key in STORAGE_COLUMNS and not legacy_storage:
+            data[key] = None
+            continue
         data[key] = _text(form, key, max_len, errors)
     for key, max_len in ITEM_LONG_TEXT_FIELDS.items():
         data[key] = _text(form, key, max_len, errors)
@@ -225,6 +267,7 @@ def parse_item_form(form: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, 
     data["condition_checked_on"] = _date(form, "condition_checked_on", errors)
     data["price_paid"] = _money(form, "price_paid", errors)
     data["estimated_value"] = _money(form, "estimated_value", errors)
+    data["currency"] = _choice(form, "currency", CURRENCIES, errors, required=False) or default_currency
     data["condition_grade"] = _choice(form, "condition_grade", CONDITIONS, errors, required=False)
     for key in ITEM_BOOL_FIELDS:
         data[key] = _bool(form, key)
@@ -237,6 +280,8 @@ def parse_item_form(form: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, 
         data["catalog_id"] = parse_positive_int(raw_catalog)
         if data["catalog_id"] is None:
             errors["catalog_id"] = "The catalog link is not valid; pick the piece again."
+    for key in PLACE_FIELDS:
+        data[key] = _place_id(form, key, errors)
     return data, errors
 
 
@@ -259,7 +304,48 @@ def parse_extra_form(form: Mapping[str, str]) -> tuple[dict[str, Any], dict[str,
         "quantity": quantity,
         "condition_grade": _choice(form, "condition_grade", CONDITIONS, errors, required=False),
         "notes": _text(form, "notes", 1000, errors),
+        "storage_place_id": _place_id(form, "storage_place_id", errors),
     }
+    return data, errors
+
+
+PLACE_TEXT_FIELDS: dict[str, int] = {"name": 120, "kind": 40}
+
+
+def parse_settings_form(form: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """The Settings page: the site currency and the US-to-Canadian dollar rate (blank to clear)."""
+    errors: dict[str, str] = {}
+    data: dict[str, Any] = {"currency": _choice(form, "currency", CURRENCIES, errors, required=True)}
+    raw = form.get("usd_cad_rate", "").strip()
+    data["usd_cad_rate"] = None
+    if raw:
+        data["usd_cad_rate"] = parse_rate(raw)
+        if data["usd_cad_rate"] is None:
+            errors["usd_cad_rate"] = "Enter a rate like 1.38 (between 0.01 and 100, at most 6 decimal places)."
+    return data, errors
+
+
+def parse_village(raw: str | None) -> str | None:
+    """A village key from a form or query string, or None if it isn't one."""
+    value = (raw or "").strip()
+    return value if value in VILLAGES else None
+
+
+def parse_place_form(form: Mapping[str, str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """A storage place: name (required), type, parent, whether it's a display spot, notes.
+    Its village is not on the form: it is the village the place is created in."""
+    errors: dict[str, str] = {}
+    data: dict[str, Any] = {key: _text(form, key, n, errors) for key, n in PLACE_TEXT_FIELDS.items()}
+    if data["name"] is None and "name" not in errors:
+        errors["name"] = "Name is required."
+    data["notes"] = _text(form, "notes", 1000, errors)
+    data["is_display"] = _bool(form, "is_display")
+    data["parent_id"] = None
+    raw_parent = form.get("parent_id", "").strip()
+    if raw_parent:
+        data["parent_id"] = parse_positive_int(raw_parent)
+        if data["parent_id"] is None:
+            errors["parent_id"] = "Choose a place from the list."
     return data, errors
 
 
@@ -318,7 +404,7 @@ SORTS: dict[str, str] = {
     "name": "Name",
     "category": "Category",
     "year_introduced": "Year introduced",
-    "storage": "Storage (location, tub, tray)",
+    "storage": "Storage place",
     "estimated_value": "Estimated value",
     "updated": "Recently updated",
 }
@@ -337,6 +423,8 @@ def parse_list_filters(args: Mapping[str, str]) -> dict[str, Any]:
         "storage_location": clean("storage_location", 120),
         "storage_tub": clean("storage_tub", 60),
         "storage_tray": clean("storage_tray", 60),
+        # a storage place: pieces stored in it or in any place inside it
+        "place": parse_positive_int(args.get("place")),
         "on_display": args.get("on_display") if args.get("on_display") in {"yes", "no"} else None,
         "has_extras": args.get("has_extras") if args.get("has_extras") in {"yes", "no"} else None,
         "unstored": args.get("unstored") == "yes",

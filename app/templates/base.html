@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
   <script type="module" src="{{ url_for('static', filename='gallery.mjs') }}"></script>
+  <script type="module" src="{{ url_for('static', filename='uploader.mjs') }}"></script>
   {% block scripts %}{% endblock %}
 </head>
 <body{% if current_user() %} data-logged-in="1"{% endif %}>
@@ -23,11 +24,19 @@
     {% if current_user() %}
     <button type="button" id="nav-toggle" class="nav-toggle" aria-controls="site-nav" aria-expanded="false" hidden>Menu</button>
     <nav id="site-nav" aria-label="Main">
+      <form method="post" action="{{ url_for('main.village_switch') }}" class="village-switch" aria-label="Village">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        {%- for key, name in VILLAGES.items() %}
+        <button type="submit" name="village" value="{{ key }}"{% if key == current_village() %} class="current" aria-pressed="true"{% else %} aria-pressed="false"{% endif %}>{{ name }}</button>
+        {%- endfor %}
+      </form>
       <a href="{{ url_for('main.item_list') }}">Collection</a>
       <a href="{{ url_for('main.storage') }}">Storage</a>
       <a href="{{ url_for('main.catalog_browse') }}">Catalog</a>
       <a href="{{ url_for('main.offline_app') }}">Phone app</a>
       <a href="{{ url_for('main.summary') }}">Summary</a>
+      <a href="{{ url_for('main.settings_page') }}">Settings</a>
       <a class="button" href="{{ url_for('main.item_new') }}">Add piece</a>
       <form method="post" action="{{ url_for('main.logout') }}" class="inline" id="logout-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

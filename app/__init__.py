@@ -15,7 +15,9 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .auth import LoginThrottle, csrf_token, current_user
 from .config import Config, load_config
-from .validation import CATEGORIES, CONDITIONS, format_inches
+from .places import label as place_label
+from .money import CURRENCIES
+from .validation import CATEGORIES, CONDITIONS, VILLAGES, format_inches
 
 RepoFactory = Callable[[Config], Any]
 
@@ -99,10 +101,18 @@ def create_app(config: Config | None = None, repo_factory: RepoFactory | None = 
     app.jinja_env.filters["money"] = _money
     app.jinja_env.filters["nicedate"] = _date
     app.jinja_env.filters["inches"] = format_inches
+    app.jinja_env.filters["place_label"] = place_label
+    # Imported here, not at the top: the entrypoint runs app.catalog as a script
+    # (python -m app.catalog), which warns if importing the app package loaded it first.
+    from .catalog import list_label
+
+    app.jinja_env.filters["catalog_list"] = list_label
     app.jinja_env.globals.update(
         csrf_token=csrf_token,
         current_user=current_user,
         CATEGORIES=CATEGORIES,
+        VILLAGES=VILLAGES,
+        CURRENCIES=CURRENCIES,
         CONDITIONS=CONDITIONS,
     )
 

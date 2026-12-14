@@ -31,9 +31,15 @@
     return typeof url === "string" && url.charAt(0) === "/" && url.charAt(1) !== "/" && url.indexOf("\\") === -1;
   }
 
+  /* The list's name; entries cached before list_label existed only carry the list key. */
+  function listName(r) {
+    if (r.list_label) return r.list_label;
+    return r.list === "accessories" ? "Accessories" : "Lighted";
+  }
+
   /* Second line of a suggestion: which list it is from, plus any notes. */
   function detailLine(r) {
-    var parts = [r.list === "accessories" ? "Accessories list" : "Lighted list"];
+    var parts = [listName(r) + " list"];
     // For set pieces the first line already names the set, so skip the repeat.
     if (r.details && !(r.parent_name && r.details === 'Part of "' + r.parent_name + '"')) {
       parts.push(r.details);
@@ -198,7 +204,11 @@
 
     function search(query) {
       var seq = ++requestSeq;
-      fetch(searchUrl + "?q=" + encodeURIComponent(query), {
+      // Look up in the lists of the village chosen on the form, when it has one.
+      var village = doc.getElementById("village");
+      var url = searchUrl + "?q=" + encodeURIComponent(query) +
+        (village && village.value ? "&village=" + encodeURIComponent(village.value) : "");
+      fetch(url, {
         credentials: "same-origin",
         headers: { Accept: "application/json" },
       })
@@ -275,6 +285,15 @@
       unlink.addEventListener("change", function () {
         if (unlink.checked) setStatus("The catalog link will be removed when you save.");
         if (owned) owned.hidden = unlink.checked || !owned.textContent;
+      });
+    }
+
+    // The count is for the village the piece goes in, so it no longer applies once that changes.
+    var villageSelect = doc.getElementById("village");
+    if (owned && villageSelect) {
+      villageSelect.addEventListener("change", function () {
+        owned.textContent = "";
+        owned.hidden = true;
       });
     }
   }

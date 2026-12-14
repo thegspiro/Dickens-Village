@@ -21,15 +21,114 @@
  * so a change made elsewhere to a field the phone didn't touch is never undone.
  */
 
+/*
+ * Storage is a place (storage_place_id, display_place_id) from the places list
+ * in the snapshot. The old Location / Tub / Tray fields are not edited here any
+ * more; an edit to them saved by an older version of the app is still sent,
+ * and the server turns it into a place.
+ */
 export const ITEM_FIELDS = [
-  "category", "name", "item_number", "series", "purchased_from", "storage_location", "storage_tub",
-  "storage_tray", "condition_notes", "notes", "year_introduced", "year_retired", "purchase_date",
-  "price_paid", "estimated_value", "condition_grade", "condition_checked_on", "has_original_box",
-  "has_sleeve", "on_display", "height_in", "width_in", "depth_in", "box_height_in", "box_width_in",
-  "box_depth_in", "catalog_id",
+  "category", "village", "name", "item_number", "series", "purchased_from", "condition_notes", "notes",
+  "year_introduced", "year_retired", "purchase_date", "price_paid", "estimated_value", "currency", "condition_grade",
+  "condition_checked_on", "has_original_box", "has_sleeve", "on_display", "height_in", "width_in",
+  "depth_in", "box_height_in", "box_width_in", "box_depth_in", "catalog_id", "storage_place_id",
+  "display_place_id",
 ];
 
-export const EXTRA_FIELDS = ["description", "quantity", "condition_grade", "notes"];
+export const EXTRA_FIELDS = ["description", "quantity", "condition_grade", "notes", "storage_place_id"];
+
+/*
+ * Villages: each piece and storage place belongs to one. Pieces and places
+ * stored by a version of the app from before villages (no village value)
+ * are Dickens' Village, as they are on the server.
+ */
+export const DEFAULT_VILLAGE = "dickens";
+export const VILLAGES = { dickens: "Dickens' Village", "holy-land": "Holy Land Village" };
+
+export function villageOf(values) {
+  return (values && values.village) || DEFAULT_VILLAGE;
+}
+
+/* Catalog entries for a village: its own lists and those for every village (no village). */
+export function forVillage(entry, village) {
+  return !entry.village || entry.village === village;
+}
+
+/*
+ * Storage places from the snapshot, for paths and pickers.
+ * rows: [{id, parent_id, name, kind, is_display}]
+ */
+export function placeLabel(p) {
+  var name = String(p.name || "");
+  var kind = String(p.kind || "").trim();
+  if (!kind || name.toLowerCase().indexOf(kind.toLowerCase()) === 0) return name;
+  return kind + " " + name;
+}
+
+function naturalKey(text) {
+  return String(text).toLowerCase().split(/(\d+)/).map(function (part) {
+    return /^\d+$/.test(part) ? Number(part) : part;
+  });
+}
+
+function compareNatural(a, b) {
+  var x = naturalKey(a), y = naturalKey(b);
+  for (var i = 0; i < Math.max(x.length, y.length); i++) {
+    if (x[i] === undefined) return -1;
+    if (y[i] === undefined) return 1;
+    if (x[i] === y[i]) continue;
+    if (typeof x[i] === typeof y[i]) return x[i] < y[i] ? -1 : 1;
+    return typeof x[i] === "number" ? -1 : 1;
+  }
+  return 0;
+}
+
+export function placeTree(rows) {
+  var byId = {};
+  var children = {};
+  (rows || []).forEach(function (p) { byId[p.id] = p; });
+  Object.keys(byId).forEach(function (id) {
+    var p = byId[id];
+    var parent = p.parent_id != null && byId[p.parent_id] ? p.parent_id : "";
+    (children[parent] = children[parent] || []).push(p);
+  });
+  Object.keys(children).forEach(function (k) {
+    children[k].sort(function (a, b) { return compareNatural(placeLabel(a), placeLabel(b)) || a.id - b.id; });
+  });
+
+  function path(id) {
+    var out = [];
+    var seen = {};
+    var p = id == null ? null : byId[id];
+    while (p && !seen[p.id]) {
+      seen[p.id] = true;
+      out.unshift(p);
+      p = p.parent_id != null ? byId[p.parent_id] : null;
+    }
+    return out;
+  }
+
+  function pathText(id) { return path(id).map(placeLabel).join(" › "); }
+
+  /*
+   * [{id, text}] in tree order; display true/false keeps only display spots or
+   * storage places. With village, only that village's places.
+   */
+  function options(display, village) {
+    var out = [];
+    (function walk(parent) {
+      (children[parent] || []).forEach(function (p) {
+        if (parent === "" && village !== undefined && villageOf(p) !== village) return;
+        if (display === undefined || Boolean(p.is_display) === display) out.push({ id: p.id, text: pathText(p.id) });
+        walk(p.id);
+      });
+    })("");
+    return out;
+  }
+
+  return { get: function (id) { return id == null ? null : byId[id] || null; }, path: path, pathText: pathText,
+    options: options };
+}
 
 /* "" and null both mean empty, matching the server's comparison. */
 export function same(a, b) {
@@ -331,11 +430,14 @@ export function itemNumberMatches(itemNumber, query) {
   return digits !== null && String(itemNumber || "").replace(/[.\- ]/g, "").indexOf(digits) !== -1;
 }
 
-/* How many pieces on this phone are linked to a catalog entry. */
-export function ownedCount(items, catalogId) {
+/* How many of a village's pieces on this phone are linked to a catalog entry
+   (the website's lookup and Catalog page count the same way). */
+export function ownedCount(items, catalogId, village) {
   var id = Number(catalogId);
   if (!id) return 0;
-  return items.filter(function (r) { return r.local && Number(r.local.catalog_id) === id; }).length;
+  return items.filter(function (r) {
+    return r.local && Number(r.local.catalog_id) === id && villageOf(r.local) === village;
+  }).length;
 }
 
 /* Same wording as the website's Add form: a note, never a block, because
@@ -348,14 +450,18 @@ export function ownedNote(count) {
   return count > 0 ? "You already own " + count + " of these. You can still add another." : "";
 }
 
-/* Catalog search on the phone, ranked like the server: item numbers first. */
-export function searchCatalog(entries, query, limit) {
+/*
+ * Catalog search on the phone, ranked like the server: item numbers first.
+ * With village, only entries for that village or for every village.
+ */
+export function searchCatalog(entries, query, limit, village) {
   var q = String(query || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (q.length < 2) return [];
   var digits = q.replace(/\D/g, "");
   var hits = [];
   entries.forEach(function (e) {
     if (e.listed === false) return; // removed from the reference lists: kept only for pieces linked to it
+    if (village !== undefined && !forVillage(e, village)) return;
     var num = String(e.item_number || "").toLowerCase();
     var name = String(e.name || "").toLowerCase();
     var rank = -1;
@@ -384,4 +490,151 @@ export function catalogFill(entry) {
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+/*
+ * Photo captions edited on the phone. Each entry of a piece's `photos` is
+ * { id, client_uuid, caption } as the server sent it; while an edit is
+ * waiting it also has captionBase (the caption the edit started from), and
+ * captionConflict { mine, theirs } or captionError { message } when the server
+ * refused it. Captions sync on their own and never hold up the piece's fields.
+ */
+
+function sameCaption(a, b) {
+  return (a || null) === (b || null);
+}
+
+/* The canonical form the server stores: one line, spaces collapsed, blank -> null. */
+export function cleanCaption(text) {
+  var value = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  return value || null;
+}
+
+export function captionPending(photo) {
+  return Object.prototype.hasOwnProperty.call(photo, "captionBase") && !photo.captionConflict && !photo.captionError;
+}
+
+export function captionNeedsAttention(photo) {
+  return Boolean(photo.captionConflict || photo.captionError);
+}
+
+export function captionCounts(rec) {
+  var counts = { pending: 0, attention: 0 };
+  (rec.photos || []).forEach(function (p) {
+    if (captionNeedsAttention(p)) counts.attention++;
+    else if (captionPending(p)) counts.pending++;
+  });
+  return counts;
+}
+
+function withPhoto(rec, photoId, fn) {
+  var next = clone(rec);
+  next.photos = (next.photos || []).map(function (p) { return p.id === photoId ? fn(p) : p; });
+  return next;
+}
+
+/* The person changed a photo's caption on the phone. */
+export function editPhotoCaption(rec, photoId, text) {
+  var caption = cleanCaption(text);
+  return withPhoto(rec, photoId, function (p) {
+    var base = Object.prototype.hasOwnProperty.call(p, "captionBase") ? p.captionBase : (p.caption || null);
+    p.caption = caption;
+    delete p.captionConflict;
+    delete p.captionError;
+    if (sameCaption(caption, base)) delete p.captionBase; // back to what the server has: nothing to send
+    else p.captionBase = base;
+    return p;
+  });
+}
+
+/* What to send for one photo's waiting caption. */
+export function captionPayload(photo) {
+  return { base: photo.captionBase == null ? null : photo.captionBase, caption: photo.caption == null ? null : photo.caption };
+}
+
+/* The server saved `sent` (the caption in the request). */
+export function afterCaptionSaved(rec, photoId, sent, serverPhoto) {
+  return withPhoto(rec, photoId, function (p) {
+    if (sameCaption(p.caption, sent)) {
+      p.caption = serverPhoto.caption == null ? null : serverPhoto.caption;
+      delete p.captionBase;
+    } else {
+      p.captionBase = serverPhoto.caption == null ? null : serverPhoto.caption; // edited again meanwhile: send that next
+    }
+    return p;
+  });
+}
+
+/* The caption was changed somewhere else too; the person chooses. */
+export function afterCaptionConflict(rec, photoId, serverPhoto) {
+  return withPhoto(rec, photoId, function (p) {
+    p.captionConflict = { mine: p.caption == null ? null : p.caption, theirs: serverPhoto.caption == null ? null : serverPhoto.caption };
+    return p;
+  });
+}
+
+export function afterCaptionError(rec, photoId, message) {
+  return withPhoto(rec, photoId, function (p) { p.captionError = { message: message }; return p; });
+}
+
+/* "mine": send the phone's caption over theirs; "theirs": take the other device's. */
+export function resolveCaption(rec, photoId, choice) {
+  return withPhoto(rec, photoId, function (p) {
+    var theirs = p.captionConflict ? p.captionConflict.theirs : p.captionBase;
+    delete p.captionConflict;
+    delete p.captionError;
+    if (choice === "theirs") {
+      p.caption = theirs == null ? null : theirs;
+      delete p.captionBase;
+    } else {
+      p.captionBase = theirs == null ? null : theirs;
+      if (sameCaption(p.caption, p.captionBase)) delete p.captionBase;
+    }
+    return p;
+  });
+}
+
+/* The photo is gone on the server: its waiting caption can't be saved. */
+export function dropPhoto(rec, photoId) {
+  var next = clone(rec);
+  next.photos = (next.photos || []).filter(function (p) { return p.id !== photoId; });
+  return next;
+}
+
+/*
+ * A fresh list of a piece's photos from the server, keeping captions edited
+ * on the phone and not yet sent (and their conflicts). Photos the server no
+ * longer has are dropped, with any waiting caption.
+ */
+export function mergePhotoCaptions(localPhotos, serverPhotos) {
+  var local = {};
+  (localPhotos || []).forEach(function (p) { local[p.id] = p; });
+  return (serverPhotos || []).map(function (sp) {
+    var mine = local[sp.id];
+    var out = { id: sp.id, client_uuid: sp.client_uuid || null, caption: sp.caption == null ? null : sp.caption };
+    if (mine && Object.prototype.hasOwnProperty.call(mine, "captionBase")) {
+      out.caption = mine.caption == null ? null : mine.caption;
+      out.captionBase = mine.captionBase;
+      if (sameCaption(out.caption, sp.caption)) delete out.captionBase; // the server has it now
+    }
+    if (mine && mine.captionConflict && out.captionBase !== undefined) out.captionConflict = mine.captionConflict;
+    if (mine && mine.captionError && out.captionBase !== undefined) out.captionError = mine.captionError;
+    return out;
+  });
+}
+
+/*
+ * A photo uploaded from the phone: the entry to add to its piece. The server
+ * answers with the caption it stored; for a retried upload that can be an
+ * older one, so the phone's caption is then kept as an edit to send.
+ */
+export function uploadedPhotoEntry(serverPhoto, phoneCaption) {
+  var entry = { id: serverPhoto.id, client_uuid: serverPhoto.client_uuid || null,
+    caption: serverPhoto.caption == null ? null : serverPhoto.caption };
+  var wanted = cleanCaption(phoneCaption);
+  if (!sameCaption(wanted, entry.caption)) {
+    entry.captionBase = entry.caption;
+    entry.caption = wanted;
+  }
+  return entry;
 }
