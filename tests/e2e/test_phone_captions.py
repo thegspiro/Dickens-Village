@@ -62,6 +62,12 @@ def test_a_caption_changed_on_both_sides_is_the_persons_choice(phone, make_conte
     item_id = add_piece(desk, f"Caption clash {tag}")
     photo_id = upload_on_website(desk, item_id, images["house-red.jpg"])
     open_app_and_sync(page)
+    # The phone shows the photo once while online, so its thumbnail is cached for offline use. A
+    # thumbnail the phone has never shown can't load offline ("Shows when online"; net::ERR_FAILED).
+    page.goto(f"/app#/piece/s-{item_id}")
+    thumb = page.locator(f'.photos img[src="/photos/{photo_id}/thumb"]')
+    expect(thumb).to_have_js_property("complete", True)
+    assert thumb.evaluate("img => img.naturalWidth") > 0  # loaded, so the service worker has cached it
     go_offline(ctx, page)
     page.goto(f"/app#/piece/s-{item_id}")
     edit_caption(page, "From the phone")
