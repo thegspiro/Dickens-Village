@@ -341,9 +341,7 @@ def test_number_fields_ask_phones_for_a_number_keypad(logged_in, fake_repo):
     (extra_id,) = fake_repo.extras
     forms = {
         "/items/new": {"year_introduced": "numeric", "year_retired": "numeric", "price_paid": "decimal",
-                       "estimated_value": "decimal", "height_in": "decimal", "width_in": "decimal",
-                       "depth_in": "decimal", "box_height_in": "decimal", "box_width_in": "decimal",
-                       "box_depth_in": "decimal"},
+                       "estimated_value": "decimal"},
         f"/items/{item_id}": {"quantity": "numeric"},
         f"/items/{item_id}/extras/{extra_id}/edit": {"quantity": "numeric"},
         "/settings": {"usd_cad_rate": "decimal"},
@@ -354,6 +352,11 @@ def test_number_fields_ask_phones_for_a_number_keypad(logged_in, fake_repo):
         for name, mode in fields.items():
             assert f'inputmode="{mode}"' in _input_tag(body, name), (url, name)
     assert 'placeholder="1"' in _input_tag(logged_in.get(f"/items/{item_id}").get_data(as_text=True), "quantity")
+    # Measurements take fractions (7 1/4), and a phone's number keypad has no space or slash,
+    # so they keep the full keyboard, as in the phone app.
+    form = logged_in.get("/items/new").get_data(as_text=True)
+    for name in ("height_in", "width_in", "depth_in", "box_height_in", "box_width_in", "box_depth_in"):
+        assert "inputmode" not in _input_tag(form, name), name
 
 
 def test_summary_category_table_becomes_cards_on_phones(logged_in):

@@ -81,6 +81,19 @@ def test_money_rejects_negative_nan_and_three_decimals():
         assert "price_paid" in errors, bad
 
 
+def test_money_takes_a_decimal_comma_and_only_real_thousands_commas():
+    # A phone keypad whose decimal key is a comma types 12,50; it once saved as 1,250.00.
+    for typed, saved in (("12,50", "12.50"), ("12,5", "12.50"), (",75", "0.75"), ("$45,00", "45.00"),
+                         ("1,250", "1250.00"), ("1,234,567.89", "1234567.89"), ("$ 1,250.5", "1250.50"),
+                         ("45", "45.00"), ("45.5", "45.50")):
+        data, errors = parse_item_form(valid_form(price_paid=typed))
+        assert errors == {} and data["price_paid"] == Decimal(saved), typed
+    # Commas that are neither a decimal comma nor thousands are refused, never dropped.
+    for bad in ("12,5000", "1,2,3", "12,50.5", "1,25,0", "1,2345", ",", "12,"):
+        _, errors = parse_item_form(valid_form(price_paid=bad))
+        assert errors.get("price_paid") == "Enter an amount like 45.00.", bad
+
+
 def test_years_validated_and_ordered():
     _, errors = parse_item_form(valid_form(year_introduced="1990", year_retired="1985"))
     assert "year_retired" in errors

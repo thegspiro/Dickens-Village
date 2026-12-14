@@ -122,8 +122,9 @@ def test_number_fields_bring_up_a_number_keypad(phone, tag):
     modes = page.evaluate("""() => Object.fromEntries(
         ['year_introduced', 'price_paid', 'estimated_value', 'height_in', 'box_depth_in']
           .map(id => [id, document.getElementById(id).inputMode]))""")
+    # Measurements keep the full keyboard: a number keypad has no space or slash for 7 1/4.
     assert modes == {"year_introduced": "numeric", "price_paid": "decimal", "estimated_value": "decimal",
-                     "height_in": "decimal", "box_depth_in": "decimal"}
+                     "height_in": "", "box_depth_in": ""}
     item_id = add_piece(page, f"Keypad {tag}")
     page.goto(f"/items/{item_id}")
     expect(page.locator("#quantity")).to_have_attribute("inputmode", "numeric")
