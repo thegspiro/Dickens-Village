@@ -151,8 +151,20 @@ def test_pieces_you_already_own_are_noted_never_blocked(desk, tag):
     assert _entry(page, "56.57533", "Sir John Falstaff Inn")["owned_count"] == owned + 1
 
 
+def remove_reference_photos(page, number):
+    """Other tests add photos to this entry, so a reused e2e database starts with some."""
+    page.goto(f"/catalog?q={number}")
+    page.locator("tbody tr", has_text=number).locator("td.primary a").first.click()
+    remove = page.locator("#photos form[action$='/delete']")
+    while remove.count():
+        with page.expect_navigation():
+            remove.first.evaluate("form => form.requestSubmit()")
+    expect(page.locator("#photos img")).to_have_count(0)
+
+
 def test_find_owned_entries_that_need_photos(desk, tag, images):
     ctx, page, errors = desk
+    remove_reference_photos(page, "56.65161")
     page.goto("/items/new")
     page.fill('#catalog-lookup', "56.65161")
     page.locator("#catalog-results li").first.click()
