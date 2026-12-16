@@ -413,7 +413,11 @@ class FakeRepository:
             if item.get("catalog_id") and (village is None or item["village"] == village):
                 owned[item["catalog_id"]] = owned.get(item["catalog_id"], 0) + 1
         if query:
-            listed_hits = {r["id"] for r in self.search_catalog(query, limit=10_000, village=village)}
+            hits = self.search_catalog(query, limit=10_000, village=village)
+            listed_hits = {r["id"] for r in hits}
+            if not_owned:  # a piece's name finds its set
+                sets = {r["parent_key"] for r in hits if r.get("parent_key")}
+                listed_hits |= {r["id"] for r in self.catalog.values() if r["source_key"] in sets}
             q = query.strip().lower()
             rows = [r for r in self.catalog.values()
                     if r["id"] in listed_hits or (not r.get("listed", 1) and r["id"] in owned

@@ -688,17 +688,18 @@ class MySQLRepository:
         return "(c.village IS NULL OR c.village = %s)", [village]
 
     @staticmethod
-    def _catalog_match(query: str) -> tuple[str, list[Any], str, list[Any]]:
-        """WHERE fragment and ORDER BY fragment (with their parameters) that find
-        catalog entries by item number (ranked first) or name."""
+    def _catalog_match(query: str, alias: str = "c") -> tuple[str, list[Any], str, list[Any]]:
+        """WHERE fragment (on the catalog_items alias) and ORDER BY fragment (on c),
+        with their parameters, that find catalog entries by item number (ranked
+        first) or name."""
         like = f"%{_like_escape(query)}%"
         prefix = f"{_like_escape(query)}%"
         digits = "".join(ch for ch in query if ch.isdigit())
-        where = ["c.item_number LIKE %s", "c.name LIKE %s"]
+        where = [f"{alias}.item_number LIKE %s", f"{alias}.name LIKE %s"]
         params: list[Any] = [like, like]
         if len(digits) >= 2:
             # "5665005" or "56-65005" should still find 56.65005
-            where.append("REPLACE(c.item_number, '.', '') LIKE %s")
+            where.append(f"REPLACE({alias}.item_number, '.', '') LIKE %s")
             params.append(f"%{digits}%")
         order = (
             "CASE "
@@ -786,7 +787,8 @@ class MySQLRepository:
         village (and owned_only and the counts count that village's pieces).
 
         not_owned lists the lighted pieces you don't own, the entries the
-        Summary page's progress counts as missing (see catalog_progress).
+        Summary page's progress counts as missing (see catalog_progress). Its
+        search also finds a set by the name or number of one of its pieces.
 
         Entries removed from the CSVs are left out, as in the lookup. With
         either filter on, those a piece is linked to are included: they still
@@ -806,6 +808,12 @@ class MySQLRepository:
         order, order_params = "", []
         if query:
             match, match_params, order, order_params = self._catalog_match(query)
+            if not_owned:
+                # Sets are listed, not their pieces, so a piece's name finds its set.
+                part_match, part_params = self._catalog_match(query, alias="pc")[:2]
+                match = (f"({match} OR EXISTS (SELECT 1 FROM catalog_items pc "
+                         f"WHERE pc.parent_key = c.source_key AND {part_match}))")
+                match_params = [*match_params, *part_params]
             where.append(match)
             params += match_params
         if missing_photos:

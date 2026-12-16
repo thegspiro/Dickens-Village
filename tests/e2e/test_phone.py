@@ -644,9 +644,9 @@ def lighted_owned(page):
     return int(owned), int(total)
 
 
-def add_from_lookup(page, name, tag):
+def add_from_lookup(page, number, name, tag):
     page.goto("/items/new")
-    page.fill("#catalog-lookup", "56.65005")
+    page.fill("#catalog-lookup", number)
     option = page.locator("#catalog-results [role=option]", has_text=name).first
     expect(option).to_be_visible()
     option.click()
@@ -658,16 +658,23 @@ def add_from_lookup(page, name, tag):
 
 def test_summary_progress_fits_a_phone_and_counts_a_set_once(phone, tag):
     ctx, page, errors = phone
-    before, total = lighted_owned(page)  # shared database: other tests may own pieces already
-    add_from_lookup(page, "Fezziwig's Warehouse", tag)  # one piece of the set 56.65005
+    # The set 56.55530 "Oliver Twist" (Brownlow House and Maylie Cottage); no other test uses it,
+    # but the e2e database may be reused, so check first whether it's already owned.
+    page.goto("/catalog?q=56.55530")
+    set_row = page.locator("tbody tr").filter(has=page.get_by_role("link", name="Oliver Twist", exact=True))
+    already_owned = "You own" in set_row.inner_text()
+    before, total = lighted_owned(page)
+    add_from_lookup(page, "56.55530", "Brownlow House", tag)  # one piece of the set: the set is owned
     with_part, _ = lighted_owned(page)
-    assert before <= with_part <= before + 1
-    add_from_lookup(page, "Christmas Carol Cottage", tag)  # the set itself: already counted
+    assert with_part == before + (0 if already_owned else 1)
+    add_from_lookup(page, "56.55530", "Oliver Twist", tag)  # the set itself: already counted
     assert lighted_owned(page) == (with_part, total)
 
     expect(page.locator("#catalog-progress progress")).to_have_attribute("value", str(with_part))
     block = page.locator("#catalog-progress")
     assert block.evaluate("e => e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")  # the whole page fits
     page.locator("#catalog-progress a", has_text="you don't own").click()
     page.wait_for_url(re.compile(r"/catalog\?owned=no"))
+    expect(page.locator(".catalog-count")).to_contain_text(f"{total - with_part} lighted pieces you don't own.")
     assert errors == []

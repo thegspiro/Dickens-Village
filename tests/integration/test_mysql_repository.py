@@ -1232,11 +1232,30 @@ def test_browse_catalog_not_owned_lists_the_missing_lighted_pieces(db_config, re
     repo.create_item({**item(name="Elsewhere", village="holy-land"),
                       "catalog_id": _entry_id(db_config, "parent_key = %s AND id <> %s", (CAROL_SET, fezziwig))})
     assert repo.browse_catalog("56.65005", village="dickens")[0][0]["parts_owned"] == 1
+    # A Holy Land piece linked to a Dickens entry (not a set) leaves it in Dickens' "don't own".
+    lone = _entry_id(db_config, "list_name = 'lighted' AND parent_key IS NULL AND source_key NOT IN "
+                                "(SELECT parent_key FROM catalog_items WHERE parent_key IS NOT NULL)")
+    repo.create_item({**item(name="Elsewhere too", village="holy-land"), "catalog_id": lone})
+    assert lone in {r["id"] for r in repo.browse_catalog(not_owned=True, limit=1000, village="dickens")[0]}
+
+    # Searching a piece's name finds its set: Barn is a piece of Barely Bree (56.59005).
+    bree = _sql(db_config, "SELECT id, source_key FROM catalog_items WHERE item_number = '56.59005' "
+                           "AND parent_key IS NULL")[0]
+    found, found_total = repo.browse_catalog("Barn", not_owned=True, limit=1000, village="dickens")
+    assert bree["id"] in {r["id"] for r in found} and found_total == len(found)
+    assert all(r["parent_name"] is None for r in found)
+    repo.create_item({**item(name="Farmhouse"), "catalog_id": _entry_id(db_config, "parent_key = %s AND name = 'Farmhouse'",
+                                                                        (bree["source_key"],))})
+    assert bree["id"] not in {r["id"] for r in repo.browse_catalog("Barn", not_owned=True, village="dickens")[0]}
 
     # Combined with a search and with "No photos yet".
     named, named_total = repo.browse_catalog("Cottage", not_owned=True, limit=1000, village="dickens")
     assert named_total == len(named) and carol not in {r["id"] for r in named}
-    assert all("cottage" in r["name"].lower() or "cottage" in (r["item_number"] or "") for r in named)
+    piece_names = {r["id"]: r["names"] for r in _sql(
+        db_config, "SELECT s.id, GROUP_CONCAT(p.name) AS names FROM catalog_items s "
+                   "JOIN catalog_items p ON p.parent_key = s.source_key GROUP BY s.id")}
+    assert all("cottage" in (r["name"] + piece_names.get(r["id"], "")).lower() for r in named)
+    assert any("cottage" not in r["name"].lower() for r in named)  # e.g. Oliver Twist, for Maylie Cottage
     repo.add_catalog_photo(named[0]["id"], "d1" * 16 + ".jpg", None)
     _, bare_total = repo.browse_catalog("Cottage", not_owned=True, missing_photos=True, village="dickens")
     assert bare_total == named_total - 1

@@ -239,3 +239,12 @@ def test_set_rows_show_how_many_pieces_you_own(logged_in, fake_repo):
     own(fake_repo, ids["part1"])
     body = logged_in.get("/catalog?q=Carol").get_data(as_text=True)
     assert body.count('<span class="badge">You own 1 of 2 pieces</span>') == 1
+
+
+def test_dont_own_search_finds_a_set_by_its_pieces_name(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    body = logged_in.get("/catalog?owned=no&q=Part+One").get_data(as_text=True)
+    assert names(body, fake_repo) == ["Carol Set"]  # you don't own Carol Part One: its set is missing
+    own(fake_repo, ids["part2"])
+    body = logged_in.get("/catalog?owned=no&q=Part+One").get_data(as_text=True)
+    assert names(body, fake_repo) == [] and "No catalog entries match “Part One” with those filters." in body
