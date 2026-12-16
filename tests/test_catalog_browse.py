@@ -126,3 +126,64 @@ def test_progress_rules_in_the_fake(fake_repo):
     fake_repo.catalog[ids["old"]]["listed"] = 0  # taken off the lists after you linked a piece
     after = fake_repo.catalog_progress("dickens")
     assert (after["total"], after["owned"]) == (3, 1)
+
+
+def progress_block(client):
+    body = client.get("/summary").get_data(as_text=True)
+    if 'id="catalog-progress"' not in body:
+        return None
+    start = body.index('id="catalog-progress"')
+    return body[start:body.index("</section>", start)]
+
+
+def test_summary_shows_lighted_progress_for_the_village(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    own(fake_repo, ids["part1"])
+    own(fake_repo, ids["old"])
+    block = progress_block(logged_in)
+    assert "Catalog progress" in block and "2 of 4 lighted pieces (50%)" in block
+    assert "<dt>Retired</dt><dd>2 of 3</dd>" in block and "<dt>Current</dt><dd>0 of 1</dd>" in block
+    assert "See the 2 you don't own" in block and 'href="/catalog?owned=no"' in block
+    assert '<progress class="progress-bar" max="4" value="2" aria-label="Lighted pieces owned">' in block
+    assert "linked to the catalog" not in block
+
+
+def test_summary_progress_hidden_without_a_lighted_list(logged_in, fake_repo):
+    own(fake_repo, None)
+    assert progress_block(logged_in) is None
+    fake_repo.add_catalog(name="Fence", list_name="general-accessories")
+    fake_repo.add_catalog(name="Lamp", village="dickens", list_name="accessories")
+    assert progress_block(logged_in) is None
+
+
+def test_summary_progress_with_nothing_owned_and_unlinked_buildings(logged_in, fake_repo):
+    progress_catalog(fake_repo)
+    own(fake_repo, None)
+    block = progress_block(logged_in)
+    assert "0 of 4 lighted pieces (0%)" in block and 'value="0"' in block and "See the 4 you don't own" in block
+    assert "1 of your buildings isn't linked to the catalog, so it isn't counted." in block
+    own(fake_repo, None)
+    own(fake_repo, None, category="figure")
+    own(fake_repo, None, village="holy-land")
+    assert "2 of your buildings aren't linked to the catalog, so they aren't counted." in progress_block(logged_in)
+
+
+def test_summary_progress_rounds_down_and_hides_empty_rows(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    fake_repo.catalog[ids["new"]]["listed"] = 0  # the only current piece, taken off the list
+    own(fake_repo, ids["set"])
+    own(fake_repo, ids["old"])
+    block = progress_block(logged_in)
+    assert "2 of 3 lighted pieces (66%)" in block and "Current" not in block and "See the 1 you don't own" in block
+    own(fake_repo, ids["older"])
+    block = progress_block(logged_in)
+    assert "3 of 3 lighted pieces (100%)" in block and "you don't own" not in block
+
+
+def test_summary_progress_counts_the_current_village(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    own(fake_repo, ids["old"])
+    own(fake_repo, ids["holy"], village="holy-land")
+    logged_in.post("/village", data={"village": "holy-land", "csrf_token": csrf(logged_in)})
+    block = progress_block(logged_in)
+    assert "1 of 1 lighted pieces (100%)" in block and "<dt>Retired</dt><dd>1 of 1</dd>" in block

@@ -635,4 +635,39 @@ def test_phone_app_notes_pieces_you_already_own(phone, tag):
     expect(note).to_have_text(f"You already own {owned} of these. You can still add another.")
     page.click('button:has-text("Remove link")')
     expect(note).to_be_hidden()
+
+
+def lighted_owned(page):
+    page.goto("/summary")
+    headline = page.locator("#catalog-progress .progress-headline").inner_text()
+    owned, total = re.match(r"(\d+) of (\d+) lighted pieces", headline).groups()
+    return int(owned), int(total)
+
+
+def add_from_lookup(page, name, tag):
+    page.goto("/items/new")
+    page.fill("#catalog-lookup", "56.65005")
+    option = page.locator("#catalog-results [role=option]", has_text=name).first
+    expect(option).to_be_visible()
+    option.click()
+    expect(page.locator("#name")).to_have_value(name)
+    page.fill("#name", f"{name} {tag}")
+    page.click('button:has-text("Add piece")')
+    page.wait_for_url(re.compile(r"/items/\d+$"))
+
+
+def test_summary_progress_fits_a_phone_and_counts_a_set_once(phone, tag):
+    ctx, page, errors = phone
+    before, total = lighted_owned(page)  # shared database: other tests may own pieces already
+    add_from_lookup(page, "Fezziwig's Warehouse", tag)  # one piece of the set 56.65005
+    with_part, _ = lighted_owned(page)
+    assert before <= with_part <= before + 1
+    add_from_lookup(page, "Christmas Carol Cottage", tag)  # the set itself: already counted
+    assert lighted_owned(page) == (with_part, total)
+
+    expect(page.locator("#catalog-progress progress")).to_have_attribute("value", str(with_part))
+    block = page.locator("#catalog-progress")
+    assert block.evaluate("e => e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth")
+    page.locator("#catalog-progress a", has_text="you don't own").click()
+    page.wait_for_url(re.compile(r"/catalog\?owned=no"))
     assert errors == []

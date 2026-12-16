@@ -1341,7 +1341,7 @@ def summary() -> Any:
     }
     overall = {field: money.total(rows, field, settings) for field in ("total_paid", "total_value")}
     return render_template("summary.html", summary=summary_data, money_overall=overall,
-                           money_by_category=by_category)
+                           money_by_category=by_category, progress=repo().catalog_progress(current_village()))
 
 
 # -- settings ------------------------------------------------------------------
