@@ -1149,6 +1149,99 @@ def test_catalog_villages_and_filters(db_config, repo):
     assert repo.browse_catalog(owned_only=True)[0][0]["owned_count"] == 2
 
 
+# -- catalog progress ---------------------------------------------------------------
+
+CAROL_SET = "lighted-2025-0005"  # "Christmas Carol Cottage", Set of 3, retired
+
+
+def _synced(db_config):
+    conn = connect(db_config)
+    try:
+        catalog.sync(conn, catalog.load_directory(CATALOG_DIR))
+    finally:
+        conn.close()
+
+
+def _sql(db_config, sql, params=()):
+    conn = connect(db_config)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        conn.commit()
+        return rows
+    finally:
+        conn.close()
+
+
+def _entry_id(db_config, where, params=()):
+    return _sql(db_config, f"SELECT id FROM catalog_items WHERE {where} ORDER BY source_key LIMIT 1", params)[0]["id"]
+
+
+def test_catalog_progress_counts_lighted_pieces_and_sets_once(db_config, repo):
+    _synced(db_config)
+    empty = {"total": 355, "owned": 0, "retired_total": 332, "retired_owned": 0,
+             "current_total": 23, "current_owned": 0, "unlinked_buildings": 0}
+    assert repo.catalog_progress("dickens") == empty
+    holy = repo.catalog_progress("holy-land")
+    assert (holy["total"], holy["owned"], holy["retired_total"], holy["current_total"]) == (17, 0, 17, 0)
+
+    carol = _entry_id(db_config, "source_key = %s", (CAROL_SET,))
+    fezziwig = _entry_id(db_config, "parent_key = %s", (CAROL_SET,))
+    for entry in (carol, fezziwig, fezziwig):  # the set and one of its pieces, twice: still one set
+        repo.create_item({**item(name="Carol"), "catalog_id": entry})
+    accessory = _entry_id(db_config, "list_name = 'accessories' AND parent_key IS NULL")
+    repo.create_item({**item(category="accessory", name="Lamp"), "catalog_id": accessory})
+    repo.create_item(item(name="Unlinked building"))
+    repo.create_item(item(category="figure", name="Unlinked figure"))
+    assert repo.catalog_progress("dickens") == {**empty, "owned": 1, "retired_owned": 1, "unlinked_buildings": 1}
+
+    # A Holy Land piece linked to a Dickens' Village entry counts for neither village.
+    current = _entry_id(db_config, "list_name = 'lighted' AND parent_key IS NULL AND is_current = 1")
+    repo.create_item({**item(name="Elsewhere", village="holy-land"), "catalog_id": current})
+    assert repo.catalog_progress("dickens")["owned"] == 1
+    assert repo.catalog_progress("holy-land")["owned"] == 0
+
+    # An owned entry taken off the lists leaves the total and the owned count together.
+    repo.create_item({**item(name="Current"), "catalog_id": current})
+    assert repo.catalog_progress("dickens")["current_owned"] == 1
+    _sql(db_config, "UPDATE catalog_items SET listed = 0 WHERE id = %s", (current,))
+    after = repo.catalog_progress("dickens")
+    assert (after["total"], after["owned"], after["current_total"], after["current_owned"]) == (354, 1, 22, 0)
+    assert repo.catalog_progress("no-such-village")["total"] == 0
+
+
+def test_browse_catalog_not_owned_lists_the_missing_lighted_pieces(db_config, repo):
+    _synced(db_config)
+    carol = _entry_id(db_config, "source_key = %s", (CAROL_SET,))
+    fezziwig = _entry_id(db_config, "parent_key = %s", (CAROL_SET,))
+    carol_parts = _sql(db_config, "SELECT COUNT(*) AS n FROM catalog_items WHERE parent_key = %s", (CAROL_SET,))[0]["n"]
+    repo.create_item({**item(name="Fezziwig"), "catalog_id": fezziwig})
+
+    rows, total = repo.browse_catalog(not_owned=True, limit=1000, village="dickens")
+    assert total == 354 and len(rows) == 354 and carol not in {r["id"] for r in rows}
+    assert {r["list_name"] for r in rows} == {"lighted"} and all(r["parent_name"] is None for r in rows)
+    assert repo.browse_catalog(not_owned=True, village="holy-land")[1] == 17
+    assert repo.browse_catalog(not_owned=True, owned_only=True, village="dickens")[1] == 0
+
+    found, _ = repo.browse_catalog("56.65005", village="dickens")
+    by_id = {r["id"]: r for r in found}
+    assert (by_id[carol]["part_count"], by_id[carol]["parts_owned"]) == (carol_parts, 1)
+    assert (by_id[fezziwig]["part_count"], by_id[fezziwig]["parts_owned"]) == (0, 0)
+    # A Holy Land piece of the same set doesn't count in Dickens' Village.
+    repo.create_item({**item(name="Elsewhere", village="holy-land"),
+                      "catalog_id": _entry_id(db_config, "parent_key = %s AND id <> %s", (CAROL_SET, fezziwig))})
+    assert repo.browse_catalog("56.65005", village="dickens")[0][0]["parts_owned"] == 1
+
+    # Combined with a search and with "No photos yet".
+    named, named_total = repo.browse_catalog("Cottage", not_owned=True, limit=1000, village="dickens")
+    assert named_total == len(named) and carol not in {r["id"] for r in named}
+    assert all("cottage" in r["name"].lower() or "cottage" in (r["item_number"] or "") for r in named)
+    repo.add_catalog_photo(named[0]["id"], "d1" * 16 + ".jpg", None)
+    _, bare_total = repo.browse_catalog("Cottage", not_owned=True, missing_photos=True, village="dickens")
+    assert bare_total == named_total - 1
+
+
 # -- currencies and settings --------------------------------------------------------
 
 

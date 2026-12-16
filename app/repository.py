@@ -7,6 +7,7 @@ import logging
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
+from .catalog import PROGRESS_LISTS
 from .places import PlaceTree, legacy_path
 from .validation import DEFAULT_VILLAGE, ITEM_COLUMNS, STORAGE_COLUMNS, item_number_digits
 
@@ -735,14 +736,57 @@ class MySQLRepository:
         self._end_read()
         return rows
 
+    @staticmethod
+    def _owns_entry_or_part(village: str | None) -> tuple[str, list[Any]]:
+        """EXISTS fragment: a piece (of the village, with village) is linked to
+        catalog entry c or to one of its parts, so a set you own any of is owned."""
+        sql = ("EXISTS (SELECT 1 FROM items i JOIN catalog_items x ON x.id = i.catalog_id "
+               "WHERE (x.id = c.id OR x.parent_key = c.source_key)" + (" AND i.village = %s)" if village else ")"))
+        return sql, [village] if village else []
+
+    def catalog_progress(self, village: str) -> dict[str, int]:
+        """How much of the village's lighted list you own, for the Summary page:
+        top-level entries still on the list, each owned if a piece of the village
+        is linked to it or to one of its parts (a set counts once), split into
+        retired and current. Also how many of the village's buildings have no
+        catalog link, so can't be counted. A village with no lighted list has
+        a total of 0."""
+        progress = {"total": 0, "owned": 0, "retired_total": 0, "retired_owned": 0,
+                    "current_total": 0, "current_owned": 0}
+        list_name = PROGRESS_LISTS.get(village)
+        if list_name:
+            owns, owns_params = self._owns_entry_or_part(village)
+            rows = self._all(
+                f"SELECT c.is_current, COUNT(*) AS total, COALESCE(SUM({owns}), 0) AS owned "
+                "FROM catalog_items c WHERE c.village = %s AND c.list_name = %s "
+                "AND c.parent_key IS NULL AND c.listed = 1 GROUP BY c.is_current",
+                [*owns_params, village, list_name],
+            )
+            for row in rows:
+                kind = "current" if row["is_current"] else "retired"
+                progress[f"{kind}_total"] += int(row["total"])
+                progress[f"{kind}_owned"] += int(row["owned"])
+            progress["total"] = progress["retired_total"] + progress["current_total"]
+            progress["owned"] = progress["retired_owned"] + progress["current_owned"]
+        unlinked = self._one(
+            "SELECT COUNT(*) AS n FROM items WHERE village = %s AND category = 'building' AND catalog_id IS NULL",
+            (village,),
+        )
+        self._end_read()
+        return {**progress, "unlinked_buildings": int(unlinked["n"]) if unlinked else 0}
+
     def browse_catalog(self, query: str = "", missing_photos: bool = False, owned_only: bool = False,
-                       limit: int = 100, offset: int = 0, village: str | None = None
+                       limit: int = 100, offset: int = 0, village: str | None = None, not_owned: bool = False
                        ) -> tuple[list[dict[str, Any]], int]:
         """The Catalog page: optional search, optionally only entries with no
         reference photo and/or only entries a piece in the collection is linked
-        to. Returns (rows, total). Each row also has owned_count. With village,
-        only entries for that village or for every village (and owned_only and
-        owned_count count that village's pieces).
+        to. Returns (rows, total). Each row also has owned_count, and for a set
+        part_count and parts_owned (its pieces, and how many of them a piece is
+        linked to). With village, only entries for that village or for every
+        village (and owned_only and the counts count that village's pieces).
+
+        not_owned lists the lighted pieces you don't own, the entries the
+        Summary page's progress counts as missing (see catalog_progress).
 
         Entries removed from the CSVs are left out, as in the lookup. With
         either filter on, those a piece is linked to are included: they still
@@ -769,16 +813,27 @@ class MySQLRepository:
         if owned_only:
             where.append(f"EXISTS (SELECT 1 FROM items i WHERE {owner_sql})")
             params += owner_params
+        if not_owned:
+            lists = [PROGRESS_LISTS[village]] if village in PROGRESS_LISTS else (
+                [] if village else list(PROGRESS_LISTS.values()))
+            owns, owns_params = self._owns_entry_or_part(village)
+            where.append(f"c.list_name IN ({', '.join(['%s'] * len(lists)) or 'NULL'}) "
+                         f"AND c.parent_key IS NULL AND c.listed = 1 AND NOT {owns}")
+            params += [*lists, *owns_params]
         where_sql = " AND ".join(where)
         total = self._one(f"SELECT COUNT(*) AS n FROM catalog_items c WHERE {where_sql}", params)
+        parts_owned = ("(SELECT COUNT(DISTINCT x.id) FROM catalog_items x JOIN items i ON i.catalog_id = x.id "
+                       "WHERE x.parent_key = c.source_key" + (" AND i.village = %s)" if village else ")"))
         rows = self._all(
             f"SELECT {_CATALOG_FIELDS}, "
-            f"(SELECT COUNT(*) FROM items i WHERE {owner_sql}) AS owned_count "
+            f"(SELECT COUNT(*) FROM items i WHERE {owner_sql}) AS owned_count, "
+            "(SELECT COUNT(*) FROM catalog_items x WHERE x.parent_key = c.source_key) AS part_count, "
+            f"{parts_owned} AS parts_owned "
             "FROM catalog_items c LEFT JOIN catalog_items p ON p.source_key = c.parent_key "
             f"WHERE {where_sql} "
             f"ORDER BY {order}c.parent_key IS NOT NULL, c.item_number IS NULL, c.item_number, c.source_key "
             "LIMIT %s OFFSET %s",
-            [*owner_params, *params, *order_params, limit, offset],
+            [*owner_params, *owner_params, *params, *order_params, limit, offset],
         )
         self._end_read()
         return rows, int(total["n"]) if total else 0

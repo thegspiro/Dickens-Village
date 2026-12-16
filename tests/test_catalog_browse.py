@@ -75,3 +75,54 @@ def test_pages_of_100(logged_in, fake_repo):
     third = logged_in.get("/catalog?missing=1&page=3").get_data(as_text=True)
     assert ">Entry 229</a>" in third and ">Entry 129</a>" not in third
     assert 'href="/catalog?missing=1&amp;page=2">← Previous' in third
+
+
+# -- catalog progress: the FakeRepository follows the same rules as the SQL ----------------------
+
+
+def progress_catalog(fake_repo):
+    """Dickens' Village lighted: a retired set of two pieces, two retired and one current piece;
+    one Dickens accessory, one Holy Land lighted piece and one general accessory."""
+    add = fake_repo.add_catalog
+    ids = {
+        "set": add(name="Carol Set", village="dickens", source_key="set"),
+        "old": add(name="Old Mill", village="dickens"),
+        "older": add(name="Older Mill", village="dickens"),
+        "new": add(name="New Inn", village="dickens", is_current=1),
+        "acc": add(name="Lamp", village="dickens", list_name="accessories"),
+        "holy": add(name="Little Town", village="holy-land", list_name="holy-land-lighted"),
+        "general": add(name="Fence", list_name="general-accessories"),
+    }
+    ids["part1"] = add(name="Carol Part One", village="dickens", parent_key="set", parent_name="Carol Set")
+    ids["part2"] = add(name="Carol Part Two", village="dickens", parent_key="set", parent_name="Carol Set")
+    return ids
+
+
+def own(fake_repo, catalog_id, village="dickens", category="building"):
+    return fake_repo.create_item({"name": "Mine", "category": category, "village": village, "catalog_id": catalog_id})
+
+
+def test_progress_rules_in_the_fake(fake_repo):
+    ids = progress_catalog(fake_repo)
+    empty = {"total": 4, "owned": 0, "retired_total": 3, "retired_owned": 0,
+             "current_total": 1, "current_owned": 0, "unlinked_buildings": 0}
+    assert fake_repo.catalog_progress("dickens") == empty
+    for key in ("set", "part1", "part1", "acc"):
+        own(fake_repo, ids[key])
+    own(fake_repo, ids["new"], village="holy-land")  # another village's piece
+    own(fake_repo, None)
+    own(fake_repo, None, category="figure")
+    assert fake_repo.catalog_progress("dickens") == {**empty, "owned": 1, "retired_owned": 1, "unlinked_buildings": 1}
+    assert fake_repo.catalog_progress("holy-land")["total"] == 1
+    assert fake_repo.catalog_progress("holy-land")["owned"] == 0
+
+    rows, total = fake_repo.browse_catalog(not_owned=True, village="dickens")
+    assert total == 3 and sorted(r["name"] for r in rows) == ["New Inn", "Old Mill", "Older Mill"]
+    by_name = {r["name"]: r for r in fake_repo.browse_catalog("Carol", village="dickens")[0]}
+    assert (by_name["Carol Set"]["part_count"], by_name["Carol Set"]["parts_owned"]) == (2, 1)
+    assert (by_name["Carol Part One"]["part_count"], by_name["Carol Part One"]["parts_owned"]) == (0, 0)
+
+    own(fake_repo, ids["old"])
+    fake_repo.catalog[ids["old"]]["listed"] = 0  # taken off the lists after you linked a piece
+    after = fake_repo.catalog_progress("dickens")
+    assert (after["total"], after["owned"]) == (3, 1)
