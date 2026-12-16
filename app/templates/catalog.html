@@ -8,9 +8,14 @@
 <form method="get" action="{{ url_for('main.catalog_browse') }}" class="card">
   <label for="q">Item number or name</label>
   <input id="q" name="q" value="{{ query }}" maxlength="100" placeholder="e.g. 56.65005, 65005 or Fezziwig" autofocus>
+  <label for="owned">Show</label>
+  <select id="owned" name="owned">
+    <option value=""{% if not owned %} selected{% endif %}>All</option>
+    <option value="1"{% if owned == '1' %} selected{% endif %}>Pieces I own</option>
+    <option value="no"{% if owned == 'no' %} selected{% endif %}>Lighted pieces I don't own</option>
+  </select>
   <div class="catalog-filters">
     <label class="check"><input type="checkbox" name="missing" value="1"{% if missing %} checked{% endif %}> No photos yet</label>
-    <label class="check"><input type="checkbox" name="owned" value="1"{% if owned %} checked{% endif %}> Only pieces I own</label>
   </div>
   <button type="submit">{{ 'Search' if not filtered else 'Show' }}</button>
   <p class="hint">Searches the {{ village_name(current_village()) }} lists and the General Village Accessories.</p>
@@ -21,9 +26,13 @@
 {% elif query or filtered %}
   {% if results %}
   <p class="muted catalog-count">
+    {% if owned == 'no' -%}
+    {{ total }} lighted {{ 'piece' if total == 1 else 'pieces' }} you don't own
+    {%- else -%}
     {{ total }} {{ 'entry' if total == 1 else 'entries' }}
+    {%- endif %}
     {%- if missing %} without photos{% endif %}
-    {%- if owned %}{{ ' that' if missing else '' }} linked to pieces you own{% endif %}
+    {%- if owned == '1' %}{{ ' that' if missing else '' }} linked to pieces you own{% endif %}
     {%- if query|length >= 2 %} matching “{{ query }}”{% endif %}.
     {% if pages > 1 %}Page {{ page }} of {{ pages }}.{% endif %}
   </p>
@@ -35,7 +44,8 @@
       <tr>
         <td class="thumb-cell">{% if r.photo_id %}<img class="thumb" src="{{ url_for('main.catalog_photo_thumb', photo_id=r.photo_id) }}" alt="" loading="lazy">{% else %}<a class="thumb-missing" href="{{ url_for('main.catalog_entry', catalog_id=r.id) }}#photos" aria-label="Add photos of {{ r.name }}">+</a>{% endif %}</td>
         <td class="primary"><a href="{{ url_for('main.catalog_entry', catalog_id=r.id) }}">{{ r.name }}</a>{% if r.parent_name %} <span class="muted">(part of “{{ r.parent_name }}”)</span>{% endif %}
-          {% if r.owned_count %}<span class="badge">You own {{ r.owned_count }}</span>{% endif %}</td>
+          {% if r.owned_count %}<span class="badge">You own {{ r.owned_count }}</span>{% endif %}
+          {% if r.part_count and r.parts_owned %}<span class="badge">You own {{ r.parts_owned }} of {{ r.part_count }} pieces</span>{% endif %}</td>
         <td data-label="Item #">{{ r.item_number or '—' }}</td>
         <td data-label="List">{{ r.list_name|catalog_list }}</td>
         <td data-label="Years">{{ r.year_issued or '?' }}–{{ 'Current' if r.is_current else (r.year_retired or '?') }}</td>
@@ -52,13 +62,16 @@
     {% if page < pages %}<a href="{{ page_url(page + 1) }}">Next →</a>{% endif %}
   </nav>
   {% endif %}
+  {% elif owned == 'no' and not missing and not query %}
+  <p class="card">You own every lighted piece.</p>
   {% elif missing and not query %}
-  <p class="card">Every {{ 'catalog entry for a piece you own' if owned else 'catalog entry' }} has at least one reference photo.</p>
+  <p class="card">Every {{ {'1': 'catalog entry for a piece you own', 'no': "lighted piece you don't own"}.get(owned, 'catalog entry') }} has at least one reference photo.</p>
   {% else %}
   <p class="card">No catalog entries match{% if query %} “{{ query }}”{% endif %}{% if filtered %} with those filters{% endif %}.</p>
   {% endif %}
 {% else %}
   <p class="muted">Search the 2025 Dickens' Village lists to add reference photos to a piece or start a new entry in your collection from it.
-  Tick <strong>No photos yet</strong> (and <strong>Only pieces I own</strong>) to list the entries that still need a reference photo.</p>
+  Tick <strong>No photos yet</strong> (and show <strong>Pieces I own</strong>) to list the entries that still need a reference photo.
+  Show <strong>Lighted pieces I don't own</strong> to see which of the village's lighted pieces are missing from your collection.</p>
 {% endif %}
 {% endblock %}

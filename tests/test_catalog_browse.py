@@ -187,3 +187,55 @@ def test_summary_progress_counts_the_current_village(logged_in, fake_repo):
     logged_in.post("/village", data={"village": "holy-land", "csrf_token": csrf(logged_in)})
     block = progress_block(logged_in)
     assert "1 of 1 lighted pieces (100%)" in block and "<dt>Retired</dt><dd>1 of 1</dd>" in block
+
+
+# -- the Catalog page's "Lighted pieces I don't own" choice and set rows ---------------------------
+
+
+def test_catalog_lists_lighted_pieces_you_dont_own(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    own(fake_repo, ids["old"])
+    own(fake_repo, ids["part1"])  # owning one piece of the set owns the set
+    body = logged_in.get("/catalog?owned=no").get_data(as_text=True)
+    assert sorted(names(body, fake_repo)) == ["New Inn", "Older Mill"]  # no accessories, other villages or parts
+    assert '<option value="no" selected>' in body and "2 lighted pieces you don't own." in body
+    body = logged_in.get("/catalog?owned=no&q=Inn").get_data(as_text=True)
+    assert names(body, fake_repo) == ["New Inn"] and "1 lighted piece you don't own matching “Inn”." in body
+
+
+def test_catalog_dont_own_empty_states(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    for key in ("set", "old", "older", "new"):
+        own(fake_repo, ids[key])
+    assert "You own every lighted piece." in logged_in.get("/catalog?owned=no").get_data(as_text=True)
+    body = logged_in.get("/catalog?owned=no&q=Lamp").get_data(as_text=True)
+    assert "No catalog entries match “Lamp” with those filters." in body and "every lighted piece" not in body
+
+
+def test_catalog_owned_choice_keeps_old_links_and_ignores_bad_values(logged_in, fake_repo, catalog):
+    body = logged_in.get("/catalog?owned=1").get_data(as_text=True)
+    assert '<option value="1" selected>' in body and "Owned Bare Mill" in names(body, fake_repo)
+    body = logged_in.get("/catalog?owned=bogus").get_data(as_text=True)
+    assert names(body, fake_repo) == [] and '<option value="" selected>' in body
+    assert "Lighted pieces I don't own" in body  # the hint below the form
+
+
+def test_catalog_dont_own_combines_with_photos_search_and_paging(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    fake_repo.add_catalog_photo(ids["old"], "f" * 32 + ".jpg", None)
+    body = logged_in.get("/catalog?owned=no&missing=1&q=Old").get_data(as_text=True)
+    assert names(body, fake_repo) == ["Older Mill"]
+    assert "1 lighted piece you don't own without photos matching “Old”." in body
+    for n in range(100):
+        fake_repo.add_catalog(item_number=f"56.{n:05d}", name=f"Entry {n:03d}", village="dickens")
+    first = logged_in.get("/catalog?owned=no").get_data(as_text=True)
+    assert "104 lighted pieces you don't own." in first and 'href="/catalog?owned=no&amp;page=2">Next' in first
+
+
+def test_set_rows_show_how_many_pieces_you_own(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    assert "pieces</span>" not in logged_in.get("/catalog?q=Carol").get_data(as_text=True)
+    own(fake_repo, ids["part1"])
+    own(fake_repo, ids["part1"])
+    body = logged_in.get("/catalog?q=Carol").get_data(as_text=True)
+    assert body.count('<span class="badge">You own 1 of 2 pieces</span>') == 1
