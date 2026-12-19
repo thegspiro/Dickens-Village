@@ -26,6 +26,12 @@
     });
   });
 
+  // A Print button (the insurance inventory) is hidden until JavaScript can run it.
+  Array.prototype.forEach.call(document.querySelectorAll("[data-print]"), function (button) {
+    button.hidden = false;
+    button.addEventListener("click", function () { window.print(); });
+  });
+
   // Logging out ends the session on the server, then erases the phone's offline
   // copy (after a warning if changes haven't synced). Without JavaScript, or if
   // the module can't load, the form simply submits.

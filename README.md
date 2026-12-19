@@ -96,6 +96,10 @@ The **Summary** page has download links for:
 - **Everything (JSON)**: pieces with their extras, links, photos (with captions, in order) and scans, plus every storage place.
 - **Photos and 3D scans (zip)**: every photo and scan at full size, in a folder per piece (and per catalog entry for reference photos), plus the files above. It is streamed, so it can be large without using much memory on the server.
 
+### Insurance inventory
+
+**Summary › Open a printable inventory** (`/inventory`) lists every piece in the village with its cover photo, item number, condition, box and sleeve, storage place, purchase details and estimated value, with the totals and the date it was prepared. Filters narrow it to a category, a storage place (and the places inside it), pieces with an estimated value, or widen it to all villages. **Print or save as PDF** opens the browser's print dialog; the printout leaves out the site menu and the filters, repeats the column headings on each page and never splits a piece across pages. Nothing is saved: the page is built from your current data each time.
+
 Pieces and extras include `storage_path` (and pieces `display_path`), the full place path as text, for example "Garage › Cabinet 2 › Drawer 3". These are copies for you to keep or use elsewhere; for a restorable backup, see below.
 
 ## Backups

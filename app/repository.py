@@ -130,7 +130,10 @@ class MySQLRepository:
 
     # -- items ----------------------------------------------------------------
 
-    def list_items(self, filters: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    def list_items(self, filters: dict[str, Any], page_size: int | None = PAGE_SIZE
+                   ) -> tuple[list[dict[str, Any]], int]:
+        """One page of pieces matching filters, and how many match in all.
+        page_size=None returns every match (the printable inventory)."""
         where: list[str] = []
         params: list[Any] = []
 
@@ -159,6 +162,8 @@ class MySQLRepository:
                     where.append(f"i.{column} IS NULL")
         if filters.get("unstored"):
             where.append("i.storage_place_id IS NULL")
+        if filters.get("valued_only"):
+            where.append("i.estimated_value IS NOT NULL")
         if filters.get("place"):
             tree = PlaceTree(self._all("SELECT id, village, parent_id, name, kind FROM storage_places"))
             ids = tree.descendants(filters["place"]) if filters["place"] in tree else []
@@ -179,10 +184,13 @@ class MySQLRepository:
         page = max(int(filters.get("page", 1)), 1)
 
         total_row = self._one(f"SELECT COUNT(*) AS n FROM items i {where_sql}", params)
+        limit_sql, limit_params = "", []
+        if page_size is not None:
+            limit_sql, limit_params = " LIMIT %s OFFSET %s", [page_size, (page - 1) * page_size]
         rows = self._all(
             f"SELECT i.*, {_EXTRAS_COUNT}, {_COVER_PHOTO} FROM items i {where_sql} "
-            f"ORDER BY {order_sql} LIMIT %s OFFSET %s",
-            [*params, *order_params, PAGE_SIZE, (page - 1) * PAGE_SIZE],
+            f"ORDER BY {order_sql}{limit_sql}",
+            [*params, *order_params, *limit_params],
         )
         self._end_read()
         return rows, int(total_row["n"]) if total_row else 0

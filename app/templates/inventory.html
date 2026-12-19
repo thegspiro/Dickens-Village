@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "_macros.html" import condition_badge, storage_text %}
+{% block title %}Insurance inventory{% endblock %}
+{% block content %}
+{% macro total(result) -%}
+  {{ site_money(result.amount) }}{% for code, amount in result.unconverted.items() %} + {{ amount | money }} {{ code }}{% endfor %}
+{%- endmacro %}
+<form method="get" action="{{ url_for('main.inventory') }}" class="filters card no-print">
+  <div class="grid">
+    <div>
+      <label for="village">Village</label>
+      <select id="village" name="village">
+        {% for v, t in VILLAGES.items() %}<option value="{{ v }}" {% if not all_villages and village == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
+        <option value="all" {% if all_villages %}selected{% endif %}>All villages</option>
+      </select>
+    </div>
+    <div>
+      <label for="category">Category</label>
+      <select id="category" name="category">
+        <option value="">All</option>
+        {% for v, t in CATEGORIES.items() %}<option value="{{ v }}" {% if filters.category == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="wide">
+      <label for="place">Stored in</label>
+      <select id="place" name="place">
+        <option value="">Anywhere</option>
+        {% for v, t in place_options %}<option value="{{ v }}" {% if filters.place == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
+      </select>
+      <span class="hint">Includes the places inside it.</span>
+    </div>
+  </div>
+  <label class="check"><input type="checkbox" name="valued" value="1" {% if filters.valued_only %}checked{% endif %}> Only pieces with an estimated value</label>
+  <div class="inventory-actions">
+    <button type="submit" class="secondary">Show</button>
+    <button type="button" data-print hidden>Print or save as PDF</button>
+  </div>
+</form>
+
+<header class="inventory-head">
+  <h1>Insurance inventory</h1>
+  <p>
+    {{ 'All villages' if all_villages else village_name(village) }}{% if filters.category %} · {{ CATEGORIES[filters.category] }}{% endif %}{% if filters.place %} · stored in {{ place_path(filters.place) }}{% endif %}{% if filters.valued_only %} · pieces with an estimated value{% endif %}
+    <br>Prepared on {{ prepared_on | nicedate }}
+  </p>
+  <dl class="inventory-totals">
+    <dt>Pieces</dt><dd>{{ items | length }}{% if valued < items | length %} <span class="muted">({{ valued }} with an estimated value)</span>{% endif %}</dd>
+    <dt>Total estimated value</dt><dd>{{ total(totals.estimated_value) }}</dd>
+    <dt>Total paid</dt><dd>{{ total(totals.price_paid) }}</dd>
+  </dl>
+  <p class="muted inventory-note">Amounts are in {{ CURRENCIES[money_settings().currency] }}{% if money_settings().usd_cad_rate %}, converting at 1 USD = {{ money_settings().usd_cad_rate.normalize() }} CAD{% endif %}. Estimated values are the owner's own estimates.</p>
+</header>
+
+{% if items %}
+<table class="inventory">
+  <thead>
+    <tr><th>Photo</th><th>Piece</th><th>Condition</th><th>Stored in</th><th>Purchase</th><th class="num">Est. value</th></tr>
+  </thead>
+  <tbody>
+  {% for item in items %}
+    {% set paid = show_money(item.price_paid, item.currency) %}
+    {% set value = show_money(item.estimated_value, item.currency) %}
+    <tr>
+      <td class="inventory-photo">{% if item.cover_photo_id %}<img src="{{ url_for('main.photo_thumb', photo_id=item.cover_photo_id) }}" alt="Photo of {{ item.name }}">{% else %}<span class="muted">No photo</span>{% endif %}</td>
+      <td>
+        <strong>{{ item.name }}</strong>
+        <br><span class="muted">{{ CATEGORIES.get(item.category, item.category) }}{% if item.item_number %} · Item {{ item.item_number }}{% endif %}{% if all_villages %} · {{ village_name(item.village) }}{% endif %}</span>
+        {% if item.series %}<br>{{ item.series }}{% endif %}
+        {% if item.year_introduced or item.year_retired %}<br><span class="muted">{{ item.year_introduced or '?' }}{% if item.year_retired %}–{{ item.year_retired }}{% endif %}</span>{% endif %}
+      </td>
+      <td>
+        {{ condition_badge(item.condition_grade) }}
+        <br>{{ 'Original box' if item.has_original_box else 'No box' }} · {{ 'Sleeve' if item.has_sleeve else 'No sleeve' }}
+        {% if item.condition_notes %}<br><span class="pre">{{ item.condition_notes }}</span>{% endif %}
+      </td>
+      <td>{{ storage_text(item) }}</td>
+      <td>
+        {% if item.purchase_date or item.purchased_from or paid.text %}
+        {% if item.purchase_date %}<span class="line">{{ item.purchase_date | nicedate }}</span>{% endif %}
+        {% if item.purchased_from %}<span class="line seller">from {{ item.purchased_from }}</span>{% endif %}
+        {% if paid.text %}<span class="line">Paid {{ paid.text }}{% if paid.original %} <span class="muted">({{ paid.original }})</span>{% endif %}</span>{% endif %}
+        {% else %}<span class="muted">—</span>{% endif %}
+      </td>
+      <td class="num">{{ value.text or '—' }}{% if value.original %}<br><span class="muted">({{ value.original }})</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="muted">No pieces match.</p>
+{% endif %}
+{% endblock %}
