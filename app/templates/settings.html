@@ -17,7 +17,7 @@
     </fieldset>
     <fieldset>
       <legend>Exchange rate</legend>
-      {{ text(form, errors, 'usd_cad_rate', '1 US dollar = how many Canadian dollars', 12, extra='inputmode="decimal"',
+      {{ text(form, errors, 'usd_cad_rate', '1 US dollar = how many Canadian dollars', 12, inputmode='decimal',
               hint='For example 1.38. Used to show pieces entered in the other currency. Leave blank to show them as entered instead.') }}
       {% if settings.usd_cad_rate %}<p class="muted">Current rate {{ settings.usd_cad_rate.normalize() }}{% if settings.rate_set_on %}, set {{ settings.rate_set_on | nicedate }}{% endif %}.</p>{% endif %}
     </fieldset>

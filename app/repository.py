@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
 from .places import PlaceTree, legacy_path
-from .validation import DEFAULT_VILLAGE, ITEM_COLUMNS, STORAGE_COLUMNS
+from .validation import DEFAULT_VILLAGE, ITEM_COLUMNS, STORAGE_COLUMNS, item_number_digits
 
 log = logging.getLogger("dickens.repository")
 
@@ -62,6 +62,11 @@ def _is_duplicate_key(exc: Exception) -> bool:
 
 class VersionConflict(Exception):
     """The row's version is not the one the caller expected: someone else saved it first."""
+
+
+# An item number with the separators people type differently removed, so a
+# search for 5658351 or 56-58351 finds 56.58351 (see validation.item_number_digits).
+_ITEM_NUMBER_DIGITS_SQL = "REPLACE(REPLACE(REPLACE(i.item_number, '.', ''), '-', ''), ' ', '')"
 
 
 class DuplicatePlace(Exception):
@@ -142,8 +147,14 @@ class MySQLRepository:
             params.append(filters["village"])
         if filters.get("q"):
             like = f"%{_like_escape(filters['q'])}%"
-            where.append("(i.name LIKE %s OR i.item_number LIKE %s OR i.series LIKE %s)")
+            matches = ["i.name LIKE %s", "i.item_number LIKE %s", "i.series LIKE %s"]
             params.extend([like, like, like])
+            digits = item_number_digits(filters["q"])
+            if digits:
+                # "5658351" or "56-58351" should still find 56.58351 (as the catalog lookup does)
+                matches.append(f"{_ITEM_NUMBER_DIGITS_SQL} LIKE %s")
+                params.append(f"%{digits}%")
+            where.append(f"({' OR '.join(matches)})")
         for column in ("category", "condition_grade", *STORAGE_COLUMNS):
             if filters.get(column):
                 where.append(f"i.{column} = %s")  # column comes from a fixed tuple
@@ -701,20 +712,26 @@ class MySQLRepository:
     def search_catalog(self, query: str, limit: int = 15, village: str | None = None) -> list[dict[str, Any]]:
         """Find catalog entries by item number (ranked first) or name; entries
         removed from the CSVs (listed = 0) are left out. With village, only
-        entries for that village or for every village."""
+        entries for that village or for every village. Each row also has
+        owned_count: how many of your pieces are linked to that entry (that
+        village's pieces, with village, as on the Catalog page)."""
         query = " ".join(query.split())[:100]
         if len(query) < 2:
             return []
         match, params, order, order_params = self._catalog_match(query)
         village_sql, village_params = self._village_filter(village)
+        owner_sql = "i.catalog_id = c.id" + (" AND i.village = %s" if village else "")
+        owner_params: list[Any] = [village] if village else []
         sql = (
-            f"SELECT {_CATALOG_FIELDS} FROM catalog_items c "
+            f"SELECT {_CATALOG_FIELDS}, "
+            f"(SELECT COUNT(*) FROM items i WHERE {owner_sql}) AS owned_count "
+            "FROM catalog_items c "
             "LEFT JOIN catalog_items p ON p.source_key = c.parent_key "
             f"WHERE c.listed = 1 AND {village_sql} AND {match} "
             f"ORDER BY {order}c.parent_key IS NOT NULL, c.item_number, c.source_key "
             "LIMIT %s"
         )
-        rows = self._all(sql, [*village_params, *params, *order_params, limit])
+        rows = self._all(sql, [*owner_params, *village_params, *params, *order_params, limit])
         self._end_read()
         return rows
 

@@ -1,3 +1,5 @@
+import re
+
 from tests.conftest import add_place, csrf, png_bytes
 
 
@@ -325,3 +327,61 @@ def test_edit_form_without_a_version_still_saves(logged_in, fake_repo):
         "category": "building", "name": "Fezziwig's Warehouse", "condition_grade": "fair",
         "csrf_token": csrf(logged_in)})
     assert resp.status_code == 302 and fake_repo.items[item_id]["condition_grade"] == "fair"
+
+
+def _input_tag(body, name):
+    match = re.search(rf'<input[^>]*\bid="{name}"[^>]*>', body)
+    assert match, f"no input #{name}"
+    return " ".join(match.group(0).split())
+
+
+def test_number_fields_ask_phones_for_a_number_keypad(logged_in, fake_repo):
+    item_id = add_item(logged_in)
+    logged_in.post(f"/items/{item_id}/extras", data={"description": "Bulb", "csrf_token": csrf(logged_in)})
+    (extra_id,) = fake_repo.extras
+    forms = {
+        "/items/new": {"year_introduced": "numeric", "year_retired": "numeric", "price_paid": "decimal",
+                       "estimated_value": "decimal"},
+        f"/items/{item_id}": {"quantity": "numeric"},
+        f"/items/{item_id}/extras/{extra_id}/edit": {"quantity": "numeric"},
+        "/settings": {"usd_cad_rate": "decimal"},
+    }
+    for url, fields in forms.items():
+        body = logged_in.get(url).get_data(as_text=True)
+        assert "=&#34;" not in body, f"an attribute was escaped into its own value on {url}"
+        for name, mode in fields.items():
+            assert f'inputmode="{mode}"' in _input_tag(body, name), (url, name)
+    assert 'placeholder="1"' in _input_tag(logged_in.get(f"/items/{item_id}").get_data(as_text=True), "quantity")
+    # Measurements take fractions (7 1/4), and a phone's number keypad has no space or slash,
+    # so they keep the full keyboard, as in the phone app.
+    form = logged_in.get("/items/new").get_data(as_text=True)
+    for name in ("height_in", "width_in", "depth_in", "box_height_in", "box_width_in", "box_depth_in"):
+        assert "inputmode" not in _input_tag(form, name), name
+
+
+def test_summary_category_table_becomes_cards_on_phones(logged_in):
+    add_item(logged_in, price_paid="1234567.89")
+    body = logged_in.get("/summary").get_data(as_text=True)
+    table = body[body.index("By category"):body.index("By condition")]
+    assert '<table class="responsive">' in table
+    assert all(f'data-label="{label}"' in table for label in ("Pieces", "Paid", "Est. value"))
+
+
+def test_every_table_header_has_a_name(logged_in, fake_repo):
+    item_id = add_item(logged_in)
+    logged_in.post(f"/items/{item_id}/extras", data={"description": "Bulb", "csrf_token": csrf(logged_in)})
+    body = logged_in.get(f"/items/{item_id}").get_data(as_text=True)
+    assert "<th></th>" not in body
+    assert '<span class="visually-hidden">Actions</span>' in body
+
+
+
+def test_collection_search_finds_item_numbers_typed_without_the_dot(logged_in):
+    add_item(logged_in, name="Ashbury Inn", item_number="56.55557")
+    add_item(logged_in, name="12 Days Of Dickens' Village", item_number="56.58351")
+    add_item(logged_in, name="Bean And Son Smithy Shop", item_number="56.51209")  # digits contain 12
+    for query in ("56.55557", "55557", "5655557", "56-55557", "56 55557"):
+        body = logged_in.get("/items", query_string={"q": query}).get_data(as_text=True)
+        assert "Ashbury Inn" in body and "(1 piece)" in body, query
+    body = logged_in.get("/items", query_string={"q": "12 Days"}).get_data(as_text=True)
+    assert "(1 piece)" in body and "Smithy" not in body  # a name search never matches on numbers

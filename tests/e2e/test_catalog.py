@@ -100,6 +100,57 @@ def test_catalog_pages_photos_and_add_to_collection(desk, tag, images):
     assert errors == []
 
 
+def _entry(page, number, name):
+    results = page.request.get(f"/catalog/search?q={number}").json()["results"]
+    return next(r for r in results if r["name"] == name)
+
+
+def test_pieces_you_already_own_are_noted_never_blocked(desk, tag):
+    ctx, page, errors = desk
+    entry = _entry(page, "56.57533", "Sir John Falstaff Inn")
+    owned = entry["owned_count"]  # the test database is shared, so count from what is there
+    note = page.locator("#catalog-owned")
+
+    page.goto(entry["url"])
+    page.click("text=Add to my collection")
+    if owned:
+        expect(note).to_contain_text(f"You already own {owned} of these")
+    else:
+        expect(note).to_be_hidden()
+    page.fill("#name", f"Falstaff {tag}")
+    page.click('button:has-text("Add piece")')
+    page.wait_for_url(re.compile(r"/items/\d+$"))
+    owned += 1
+
+    page.goto("/catalog?q=56.57533")
+    expect(page.locator("tr", has_text="Sir John Falstaff Inn").locator(".badge")).to_have_text(f"You own {owned}")
+
+    # Opened from the catalog again: a note, which goes away if the link is removed.
+    page.goto(entry["url"])
+    page.click("text=Add to my collection")
+    expect(note).to_have_text(f"You already own {owned} of these. You can still add another.")
+    page.check("#catalog_unlink")
+    expect(note).to_be_hidden()
+    page.uncheck("#catalog_unlink")
+    expect(note).to_be_visible()
+    # The count is for this village's pieces, so it goes away if the piece is put in another village.
+    page.select_option("#village", "holy-land")
+    expect(note).to_be_hidden()
+
+    # Picked with the lookup on a blank Add form; saving another copy still works.
+    page.goto("/items/new")
+    expect(note).to_be_hidden()
+    page.fill("#catalog-lookup", "56.57533")
+    option = page.locator("#catalog-results [role=option]", has_text="Sir John Falstaff Inn").first
+    expect(option.locator(".combo-owned")).to_contain_text(f"You own {owned}")
+    option.click()
+    expect(note).to_have_text(f"You already own {owned} of these. You can still add another.")
+    page.fill("#name", f"Falstaff again {tag}")
+    page.click('button:has-text("Add piece")')
+    page.wait_for_url(re.compile(r"/items/\d+$"))
+    assert _entry(page, "56.57533", "Sir John Falstaff Inn")["owned_count"] == owned + 1
+
+
 def test_find_owned_entries_that_need_photos(desk, tag, images):
     ctx, page, errors = desk
     page.goto("/items/new")

@@ -293,7 +293,7 @@ def test_search_result_shape(logged_in, seeded):
         "id": seeded["acc"], "list": "accessories", "list_label": "Accessories", "village": None, "item_number": "56.58539", "name": "The Big Prize Turkey",
         "details": None, "series": "A Christmas Carol", "year_issued": 2001, "year_retired": 2008,
         "is_current": False, "listed": True, "srp_usd": "27.50", "srp_cad": "44.00", "category": "accessory", "parent_name": None,
-        "url": f"/catalog/{seeded['acc']}", "photo_count": 0, "thumb_url": None,
+        "url": f"/catalog/{seeded['acc']}", "photo_count": 0, "thumb_url": None, "owned_count": 0,
     }
 
 
@@ -358,3 +358,57 @@ def test_unlisted_entries_are_hidden_from_search_but_kept(logged_in, fake_repo):
     logged_in.post("/items/new", data={"category": "building", "name": "Mine", "catalog_id": str(gone),
                                        "csrf_token": csrf(logged_in)})
     assert next(iter(fake_repo.items.values()))["catalog_id"] == gone  # linking still works
+
+
+# -- "You already own" ------------------------------------------------------------
+
+def _own(client, catalog_id, name="My copy", village="dickens"):
+    resp = client.post("/items/new", data={"category": "building", "name": name, "village": village,
+                                           "catalog_id": str(catalog_id), "csrf_token": csrf(client)})
+    assert resp.status_code == 302
+
+
+def test_catalog_results_say_how_many_you_own(logged_in, seeded):
+    _own(logged_in, seeded["piece"], "First copy")
+    _own(logged_in, seeded["piece"], "Second copy")
+    by_name = {r["name"]: r for r in logged_in.get("/catalog/search?q=65005").get_json()["results"]}
+    assert by_name["Fezziwig's Warehouse"]["owned_count"] == 2
+    assert by_name["Christmas Carol Cottage"]["owned_count"] == 0
+    body = logged_in.get("/catalog?q=65005").get_data(as_text=True)
+    assert body.count("You own 2") == 1  # the Catalog page counts the same way
+
+
+def test_owned_counts_are_for_the_village_the_piece_goes_in(logged_in, seeded):
+    # The turkey is on a list for every village; a Holy Land copy is not a Dickens' Village duplicate.
+    _own(logged_in, seeded["acc"], "Holy Land turkey", village="holy-land")
+
+    def counted(village):
+        results = logged_in.get(f"/catalog/search?q=58539&village={village}").get_json()["results"]
+        return results[0]["owned_count"]
+
+    assert counted("dickens") == 0 and counted("holy-land") == 1
+    form = logged_in.get(f"/items/new?catalog_id={seeded['acc']}").get_data(as_text=True)
+    assert "You already own" not in form  # the form starts in the current village, Dickens'
+    resp = logged_in.post("/items/new", data={"category": "accessory", "name": "", "village": "holy-land",
+                                              "catalog_id": str(seeded["acc"]), "csrf_token": csrf(logged_in)})
+    assert resp.status_code == 400 and "You already own 1 of these" in resp.get_data(as_text=True)
+
+
+def test_add_form_from_the_catalog_notes_copies_you_already_own(logged_in, fake_repo, seeded):
+    body = logged_in.get(f"/items/new?catalog_id={seeded['acc']}").get_data(as_text=True)
+    assert 'id="catalog-owned"' in body and "You already own" not in body  # empty and hidden until needed
+    _own(logged_in, seeded["acc"])
+    body = logged_in.get(f"/items/new?catalog_id={seeded['acc']}").get_data(as_text=True)
+    assert "You already own 1 of these. You can still add another." in body
+    # A form sent back with errors keeps the note; saving another copy is never blocked.
+    resp = logged_in.post("/items/new", data={"category": "accessory", "name": "", "catalog_id": str(seeded["acc"]),
+                                              "csrf_token": csrf(logged_in)})
+    assert resp.status_code == 400 and "You already own 1 of these" in resp.get_data(as_text=True)
+    _own(logged_in, seeded["acc"], "Second turkey")
+    assert len(fake_repo.items_for_catalog(seeded["acc"])) == 2
+
+
+def test_edit_form_has_no_owned_note(logged_in, fake_repo, seeded):
+    _own(logged_in, seeded["current"])
+    (item_id,) = fake_repo.items
+    assert 'id="catalog-owned"' not in logged_in.get(f"/items/{item_id}/edit").get_data(as_text=True)

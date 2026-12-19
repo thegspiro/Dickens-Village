@@ -499,7 +499,7 @@ def item_new() -> Any:
         return (
             render_template(
                 "item_form.html", form=request.form, errors=errors, item=None, catalog=catalog,
-                suggestions=_storage_suggestions(),
+                suggestions=_storage_suggestions(), owned_count=_owned_count(catalog, data.get("village")),
             ),
             400,
         )
@@ -519,7 +519,7 @@ def item_new() -> Any:
             preset["village"] = _place_tree().village_of(place_id) or preset["village"]
     return render_template(
         "item_form.html", form=preset, errors={}, item=None, catalog=catalog,
-        suggestions=_storage_suggestions(),
+        suggestions=_storage_suggestions(), owned_count=_owned_count(catalog, preset["village"]),
     )
 
 
@@ -528,6 +528,14 @@ def _flash_uploaded() -> None:
     count = parse_positive_int(request.args.get("uploaded"))
     if count is not None and count <= 1000:
         flash(f"Added {count} photo{'' if count == 1 else 's'}.", "success")
+
+
+def _owned_count(catalog: dict[str, Any] | None, village: str | None) -> int:
+    """How many of that village's pieces are already linked to this catalog entry
+    (for the Add form's note; the Catalog page and the lookup count the same way)."""
+    if catalog is None:
+        return 0
+    return sum(1 for piece in repo().items_for_catalog(catalog["id"]) if piece["village"] == village)
 
 
 @bp.get("/items/<int:item_id>")
@@ -1020,7 +1028,10 @@ def catalog_search() -> Any:
     # The lookup on a piece's form sends the village chosen on the form.
     village = parse_village(request.args.get("village")) or current_village()
     results = repo().search_catalog(query, village=village) if len(query.strip()) >= 2 else []
-    response = jsonify({"results": [_catalog_json(row) for row in results]})
+    # owned_count is only in this lookup (for the Add form's "You already own"
+    # note); the phone app's catalog download counts from its own copy instead.
+    response = jsonify({"results": [
+        {**_catalog_json(row), "owned_count": int(row.get("owned_count") or 0)} for row in results]})
     response.headers["Cache-Control"] = "private, no-store"
     return response
 

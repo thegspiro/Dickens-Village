@@ -2,13 +2,15 @@
   {% if errors.get(name) %}<span class="error" id="{{ name }}-error">{{ errors[name] }}</span>{% endif %}
 {%- endmacro %}
 
-{% macro text(form, errors, name, label, maxlength, list=None, hint=None, type='text', required=False, extra='') -%}
+{% macro text(form, errors, name, label, maxlength, list=None, hint=None, type='text', required=False, inputmode=None, placeholder=None) -%}
   <label for="{{ name }}">{{ label }}{% if required %} <span class="req">*</span>{% endif %}</label>
   <input type="{{ type }}" id="{{ name }}" name="{{ name }}" value="{{ form.get(name, '') }}"
          {% if maxlength %}maxlength="{{ maxlength }}"{% endif %}
          {% if list %}list="{{ list }}"{% endif %}
          {% if required %}required{% endif %}
-         {% if errors.get(name) %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %} {{ extra }}>
+         {% if inputmode %}inputmode="{{ inputmode }}"{% endif %}
+         {% if placeholder %}placeholder="{{ placeholder }}"{% endif %}
+         {% if errors.get(name) %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %}>
   {% if hint %}<span class="hint">{{ hint }}</span>{% endif %}
   {{ field_error(errors, name) }}
 {%- endmacro %}

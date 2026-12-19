@@ -316,6 +316,30 @@ test("the phone's catalog search skips entries removed from the reference lists"
   assert.deepEqual(m.searchCatalog(entries, "Fezziwig").map((e) => e.id), [1, 3]);
 });
 
+test("list search: item numbers typed without the dot match, words never match on numbers", () => {
+  for (const q of ["5655557", "56-55557", "56 55557", "56.55557", "55557"]) {
+    assert.equal(m.itemNumberMatches("56.55557", q), true, q);
+  }
+  assert.equal(m.itemNumberMatches("56-58351", "5658351"), true);
+  assert.equal(m.itemNumberMatches("56.51209", "12 days"), false); // a name search
+  assert.equal(m.itemNumberMatches("56.51209", "1"), false); // one digit is too broad
+  assert.equal(m.itemNumberMatches(null, "5655557"), false);
+  assert.equal(m.itemNumberDigits("56-55557"), "5655557");
+  assert.equal(m.itemNumberDigits("tub 3"), null);
+});
+
+test("owned count on the phone: that village's pieces linked to the entry, with the website's wording", () => {
+  const items = [{ local: { catalog_id: 7 } }, { local: { catalog_id: "7", village: "dickens" } },
+    { local: { catalog_id: 7, village: "holy-land" } }, { local: { catalog_id: 8 } }, { local: { catalog_id: null } }];
+  assert.equal(m.ownedCount(items, 7, "dickens"), 2); // a piece from before villages is Dickens' Village
+  assert.equal(m.ownedCount(items, 7, "holy-land"), 1);
+  assert.equal(m.ownedCount(items, 9, "dickens"), 0);
+  assert.equal(m.ownedCount(items, null, "dickens"), 0);
+  assert.equal(m.ownedLabel(2), "You own 2");
+  assert.equal(m.ownedNote(0), "");
+  assert.equal(m.ownedNote(1), "You already own 1 of these. You can still add another.");
+});
+
 test("place paths, labels and pickers", () => {
   const t = m.placeTree([
     { id: 1, parent_id: null, name: "Garage", kind: null, is_display: false },

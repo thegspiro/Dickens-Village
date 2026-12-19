@@ -77,6 +77,10 @@ def test_forms():
     assert "currency" in errors
     data, errors = parse_settings_form({"currency": "CAD", "usd_cad_rate": "1.38"})
     assert errors == {} and data == {"currency": "CAD", "usd_cad_rate": Decimal("1.38")}
+    data, errors = parse_settings_form({"currency": "CAD", "usd_cad_rate": "1,38"})  # a keypad with a decimal comma
+    assert errors == {} and data["usd_cad_rate"] == Decimal("1.38")
+    _, errors = parse_settings_form({"currency": "CAD", "usd_cad_rate": "1,3,8"})
+    assert "usd_cad_rate" in errors
     data, errors = parse_settings_form({"currency": "CAD", "usd_cad_rate": ""})
     assert errors == {} and data["usd_cad_rate"] is None
     _, errors = parse_settings_form({"currency": "GBP", "usd_cad_rate": "0"})

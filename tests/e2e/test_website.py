@@ -114,6 +114,23 @@ def test_validation_messages(desk, tag):
     expect(page.locator("h1")).to_contain_text("(0 pieces)")
 
 
+def test_number_fields_bring_up_a_number_keypad(phone, tag):
+    # inputMode is what a phone reads to pick its keyboard; an escaped attribute
+    # leaves it empty, so phones fall back to the full letter keyboard.
+    ctx, page, _ = phone
+    page.goto("/items/new")
+    modes = page.evaluate("""() => Object.fromEntries(
+        ['year_introduced', 'price_paid', 'estimated_value', 'height_in', 'box_depth_in']
+          .map(id => [id, document.getElementById(id).inputMode]))""")
+    # Measurements keep the full keyboard: a number keypad has no space or slash for 7 1/4.
+    assert modes == {"year_introduced": "numeric", "price_paid": "decimal", "estimated_value": "decimal",
+                     "height_in": "", "box_depth_in": ""}
+    item_id = add_piece(page, f"Keypad {tag}")
+    page.goto(f"/items/{item_id}")
+    expect(page.locator("#quantity")).to_have_attribute("inputmode", "numeric")
+    expect(page.locator("#quantity")).to_have_attribute("placeholder", "1")
+
+
 def test_list_filters_storage_page_and_summary(desk, tag):
     ctx, page, _ = desk
     loc = f"Attic {tag}"

@@ -141,6 +141,19 @@ def test_create_is_idempotent(logged_in, fake_repo):
     assert len(fake_repo.items) == 1
 
 
+def test_phone_app_prices_typed_with_a_decimal_comma_are_saved_as_typed(logged_in, fake_repo):
+    # The phone app's price boxes bring up the number keypad, whose decimal key is a comma in some regions.
+    h = headers(logged_in)
+    resp = logged_in.post("/api/v1/items", json={"client_uuid": new_uuid(), "fields": {
+        "category": "building", "name": "Inn", "price_paid": "12,50", "estimated_value": "1,250"}}, headers=h)
+    assert resp.status_code == 201
+    item = resp.get_json()["item"]
+    assert item["price_paid"] == "12.50" and item["estimated_value"] == "1250.00"
+    resp = logged_in.post("/api/v1/items", json={"client_uuid": new_uuid(), "fields": {
+        "category": "building", "name": "Inn", "price_paid": "12,5000"}}, headers=h)
+    assert resp.status_code == 422 and "price_paid" in resp.get_json()["errors"]
+
+
 def test_create_validation_and_bad_requests(logged_in, fake_repo):
     h = headers(logged_in)
     resp = logged_in.post("/api/v1/items", json={"client_uuid": new_uuid(), "fields": {"category": "building"}},

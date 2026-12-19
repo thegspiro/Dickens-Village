@@ -114,7 +114,7 @@
   {% if extras %}
   <div class="table-wrap">
   <table class="responsive">
-    <thead><tr><th>Extra</th><th class="num">Qty</th><th>Condition</th><th>Stored</th><th>Notes</th><th></th></tr></thead>
+    <thead><tr><th>Extra</th><th class="num">Qty</th><th>Condition</th><th>Stored</th><th>Notes</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
     <tbody>
     {% for e in extras %}
       <tr>
@@ -143,7 +143,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="grid">
       <div class="wide">{{ text(extra_form, extra_errors, 'description', 'Description', 200, required=True) }}</div>
-      <div>{{ text(extra_form, extra_errors, 'quantity', 'Quantity', 3, extra='inputmode="numeric" placeholder="1"') }}</div>
+      <div>{{ text(extra_form, extra_errors, 'quantity', 'Quantity', 3, inputmode='numeric', placeholder='1') }}</div>
       <div>{{ select(extra_form, extra_errors, 'condition_grade', 'Condition', CONDITIONS, blank='Not graded') }}</div>
       <div class="wide">{{ text(extra_form, extra_errors, 'notes', 'Notes', 1000) }}</div>
       <div class="wide">{{ place_select(extra_form, extra_errors, 'storage_place_id', 'Stored in', place_options(False, item.village), 'With the piece') }}</div>

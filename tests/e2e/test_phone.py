@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 
 from playwright.sync_api import expect
 
@@ -58,6 +59,20 @@ def test_installable_pwa_and_phone_layout(phone, tag, images):
     expect(page.locator(".upload-item")).to_have_count(2)  # camera and library photos queue together
     page.click('#photos button:has-text("Upload 2 photos")')
     expect(page.locator(".flash-success")).to_contain_text("Added 2 photos.")
+    assert errors == []
+
+
+def test_summary_fits_a_phone_with_large_totals(phone, tag):
+    # Wide money totals in every category used to push "By category" past the screen edge.
+    ctx, page, errors = phone
+    for category in ("building", "figure", "accessory"):
+        add_piece(page, f"Pricey {category} {tag}", category=category,
+                  price_paid="1234567.89", estimated_value="7654321.00")
+    page.goto("/summary")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    row = page.locator("section:has(h2:has-text('By category')) tbody tr").first
+    expect(row.locator("td[data-label='Est. value']")).to_be_visible()
+    assert row.bounding_box()["x"] + row.bounding_box()["width"] <= 390
     assert errors == []
 
 
@@ -585,3 +600,39 @@ def test_a_failed_photo_upload_can_be_tried_again(phone, tag, images):
     expect(page.locator("#sync-pill")).to_contain_text("All synced", timeout=30_000)
     assert len({i["id"]: i for i in api_snapshot(page)["items"]}[item_id]["photos"]) == 1
     assert page.evaluate(STORED_PHOTOS) == []
+
+
+def test_item_numbers_typed_without_the_dot_are_found_on_the_site_and_in_the_phone_app(phone, tag):
+    ctx, page, errors = phone
+    digits = str(uuid.uuid4().int)[:7]
+    add_piece(page, f"Numbered {tag}", item_number=f"{digits[:2]}.{digits[2:]}")
+    for query in (digits, f"{digits[:2]}-{digits[2:]}"):
+        page.goto(f"/items?q={query}")
+        expect(page.locator("tbody")).to_contain_text(f"Numbered {tag}")
+    open_app_and_sync(page)
+    page.goto(f"/app#/?q={digits}")
+    expect(page.locator(".offline-card", has_text=f"Numbered {tag}")).to_be_visible()
+    assert errors == []
+
+
+def test_phone_app_notes_pieces_you_already_own(phone, tag):
+    ctx, page, errors = phone
+    results = page.request.get("/catalog/search?q=56.57534").json()["results"]
+    entry = next(r for r in results if r["name"] == "The Grapes Inn")
+    page.goto(f"/items/new?catalog_id={entry['id']}")
+    page.fill("#name", f"Grapes {tag}")
+    page.click('button:has-text("Add piece")')
+    page.wait_for_url(re.compile(r"/items/\d+$"))
+    owned = entry["owned_count"] + 1
+
+    open_app_and_sync(page)
+    page.goto("/app#/new")
+    page.fill('input[aria-label="Look up in catalog"]', "56.57534")
+    option = page.locator(".combo-results [role=option]", has_text="The Grapes Inn").first
+    expect(option).to_contain_text(f"You own {owned}")
+    option.click()
+    note = page.locator(".catalog-owned")
+    expect(note).to_have_text(f"You already own {owned} of these. You can still add another.")
+    page.click('button:has-text("Remove link")')
+    expect(note).to_be_hidden()
+    assert errors == []

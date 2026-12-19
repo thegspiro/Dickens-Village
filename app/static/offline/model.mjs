@@ -415,6 +415,41 @@ export function fitWithin(width, height, max) {
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
+/* The digits of a search that looks like an item number ("5658351", "56-58351",
+   "56 58351"), so it finds a piece stored as "56.58351"; null for any other search,
+   so "12 Days" never matches on item numbers. Same rule as the website's list. */
+export function itemNumberDigits(query) {
+  var q = String(query || "");
+  if (!/^[\d.\-\s]+$/.test(q)) return null;
+  var digits = q.replace(/\D/g, "");
+  return digits.length >= 2 ? digits : null;
+}
+
+export function itemNumberMatches(itemNumber, query) {
+  var digits = itemNumberDigits(query);
+  return digits !== null && String(itemNumber || "").replace(/[.\- ]/g, "").indexOf(digits) !== -1;
+}
+
+/* How many of a village's pieces on this phone are linked to a catalog entry
+   (the website's lookup and Catalog page count the same way). */
+export function ownedCount(items, catalogId, village) {
+  var id = Number(catalogId);
+  if (!id) return 0;
+  return items.filter(function (r) {
+    return r.local && Number(r.local.catalog_id) === id && villageOf(r.local) === village;
+  }).length;
+}
+
+/* Same wording as the website's Add form: a note, never a block, because
+   owning more than one copy of a piece is fine. */
+export function ownedLabel(count) {
+  return count > 0 ? "You own " + count : "";
+}
+
+export function ownedNote(count) {
+  return count > 0 ? "You already own " + count + " of these. You can still add another." : "";
+}
+
 /*
  * Catalog search on the phone, ranked like the server: item numbers first.
  * With village, only entries for that village or for every village.

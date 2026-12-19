@@ -17,7 +17,7 @@ from app import create_app
 from app.config import load_config
 from app.places import PlaceTree, legacy_path
 from app.repository import DuplicatePlace, VersionConflict
-from app.validation import STORAGE_COLUMNS
+from app.validation import STORAGE_COLUMNS, item_number_digits
 
 ADMIN_USER = "gabriel"
 ADMIN_PASSWORD = "correct horse battery staple"
@@ -72,7 +72,14 @@ class FakeRepository:
             rows = [r for r in rows if r.get("village", "dickens") == filters["village"]]
         if filters.get("q"):
             q = filters["q"].lower()
-            rows = [r for r in rows if any(q in (r.get(k) or "").lower() for k in ("name", "item_number", "series"))]
+            digits = item_number_digits(filters["q"])
+
+            def number_matches(r: dict[str, Any]) -> bool:
+                stored = re.sub(r"[.\- ]", "", r.get("item_number") or "")
+                return bool(digits) and digits in stored
+
+            rows = [r for r in rows if number_matches(r)
+                    or any(q in (r.get(k) or "").lower() for k in ("name", "item_number", "series"))]
         for col in ("category", "condition_grade", *STORAGE_COLUMNS):
             if filters.get(col):
                 rows = [r for r in rows if r.get(col) == filters[col]]
@@ -366,7 +373,11 @@ class FakeRepository:
             if q in number or q in row["name"].lower() or (len(digits) >= 2 and digits in number.replace(".", "")):
                 rank = 0 if number == q else 1 if number.startswith(q) else 2 if q in number else 3
                 hits.append((rank, number, row["id"], row))
-        return [self._catalog_with_photos(h[3]) for h in sorted(hits, key=lambda h: h[:3])][:limit]
+        def owned(catalog_id: int) -> int:
+            return sum(1 for i in self.items_for_catalog(catalog_id) if village is None or i["village"] == village)
+
+        return [{**self._catalog_with_photos(h[3]), "owned_count": owned(h[3]["id"])}
+                for h in sorted(hits, key=lambda h: h[:3])][:limit]
 
     def browse_catalog(self, query: str = "", missing_photos: bool = False, owned_only: bool = False,
                        limit: int = 100, offset: int = 0, village: str | None = None
@@ -551,16 +562,26 @@ class FakeRepository:
     def collection_summary(self, village: str | None = None) -> dict[str, Any]:
         items = [i for i in self.items.values() if village is None or i["village"] == village]
         ids = {i["id"] for i in items}
+        by_category: dict[str, dict[str, Any]] = {}
+        by_condition: dict[Any, dict[str, Any]] = {}
         money: dict[tuple[str, str], dict[str, Any]] = {}
         for i in items:
             key = (i["category"], i.get("currency") or "USD")
             row = money.setdefault(key, {"category": key[0], "currency": key[1], "total_paid": 0, "total_value": 0})
             row["total_paid"] += i.get("price_paid") or 0
             row["total_value"] += i.get("estimated_value") or 0
+            cat = by_category.setdefault(i["category"], {
+                "category": i["category"], "item_count": 0, "total_paid": 0, "total_value": 0})
+            cat["item_count"] += 1
+            cat["total_paid"] += i.get("price_paid") or 0
+            cat["total_value"] += i.get("estimated_value") or 0
+            grade = i.get("condition_grade")
+            by_condition.setdefault(grade, {"condition_grade": grade, "item_count": 0})["item_count"] += 1
         return {
             "money": [money[k] for k in sorted(money)],
-            "by_category": [],
-            "by_condition": [],
+            "by_category": [by_category[k] for k in sorted(by_category)],
+            "by_condition": sorted(by_condition.values(),
+                                   key=lambda r: (r["condition_grade"] is None, r["condition_grade"] or "")),
             "totals": {"item_count": len(items), "total_paid": 0, "total_value": 0,
                        "on_display": 0, "with_box": 0,
                        "extras_count": sum(1 for e in self.extras.values() if e["item_id"] in ids)},

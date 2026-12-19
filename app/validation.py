@@ -123,10 +123,25 @@ def _date(form: Mapping[str, str], key: str, errors: dict[str, str]) -> dt.date 
     return value
 
 
+# Commas in an amount: "1,250.50" groups thousands, and "12,50" is a decimal comma, which is
+# what a phone's number keypad types where the decimal separator is a comma. Anything else is
+# refused rather than guessed at: dropping every comma once saved 12,50 as 1,250.00.
+_THOUSANDS_RE = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d*)?")
+_DECIMAL_COMMA_RE = re.compile(r"\d*,\d{1,2}")
+
+
 def _money(form: Mapping[str, str], key: str, errors: dict[str, str]) -> Decimal | None:
-    raw = form.get(key, "").strip().replace(",", "").lstrip("$")
+    raw = form.get(key, "").strip().lstrip("$").strip()
     if not raw:
         return None
+    if "," in raw:
+        if _DECIMAL_COMMA_RE.fullmatch(raw):
+            raw = raw.replace(",", ".")
+        elif _THOUSANDS_RE.fullmatch(raw):
+            raw = raw.replace(",", "")
+        else:
+            errors[key] = "Enter an amount like 45.00."
+            return None
     try:
         value = Decimal(raw)
     except InvalidOperation:
@@ -319,6 +334,8 @@ def parse_settings_form(form: Mapping[str, str]) -> tuple[dict[str, Any], dict[s
     raw = form.get("usd_cad_rate", "").strip()
     data["usd_cad_rate"] = None
     if raw:
+        if raw.count(",") == 1 and "." not in raw:
+            raw = raw.replace(",", ".")  # a keypad whose decimal key is a comma; rates have no thousands
         data["usd_cad_rate"] = parse_rate(raw)
         if data["usd_cad_rate"] is None:
             errors["usd_cad_rate"] = "Enter a rate like 1.38 (between 0.01 and 100, at most 6 decimal places)."
@@ -385,6 +402,19 @@ def parse_id_list(raw: str | None, limit: int = 1000) -> list[int] | None:
     if any(i is None for i in ids) or len(ids) > limit or len(set(ids)) != len(ids):
         return None
     return [i for i in ids if i is not None]
+
+
+_ITEM_NUMBER_QUERY_RE = re.compile(r"^[\d.\-\s]+$")
+
+
+def item_number_digits(query: str | None) -> str | None:
+    """The digits of a search that looks like an item number ("5658351", "56-58351",
+    "56 58351"), so it can find a piece stored as "56.58351". None for any other
+    search, so a name search such as "12 Days" never matches on item numbers."""
+    if not query or not _ITEM_NUMBER_QUERY_RE.match(query):
+        return None
+    digits = "".join(ch for ch in query if ch.isdigit())
+    return digits if len(digits) >= 2 else None
 
 
 SORTS: dict[str, str] = {
