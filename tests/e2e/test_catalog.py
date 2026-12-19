@@ -151,8 +151,20 @@ def test_pieces_you_already_own_are_noted_never_blocked(desk, tag):
     assert _entry(page, "56.57533", "Sir John Falstaff Inn")["owned_count"] == owned + 1
 
 
+def remove_reference_photos(page, number):
+    """Other tests add photos to this entry, so a reused e2e database starts with some."""
+    page.goto(f"/catalog?q={number}")
+    page.locator("tbody tr", has_text=number).locator("td.primary a").first.click()
+    remove = page.locator("#photos form[action$='/delete']")
+    while remove.count():
+        with page.expect_navigation():
+            remove.first.evaluate("form => form.requestSubmit()")
+    expect(page.locator("#photos img")).to_have_count(0)
+
+
 def test_find_owned_entries_that_need_photos(desk, tag, images):
     ctx, page, errors = desk
+    remove_reference_photos(page, "56.65161")
     page.goto("/items/new")
     page.fill('#catalog-lookup', "56.65161")
     page.locator("#catalog-results li").first.click()
@@ -162,9 +174,9 @@ def test_find_owned_entries_that_need_photos(desk, tag, images):
 
     page.goto("/catalog")
     page.check('input[name="missing"]')
-    page.check('input[name="owned"]')
+    page.select_option("#owned", "1")
     page.click('form.card button[type="submit"]')
-    expect(page).to_have_url(re.compile(r"missing=1.*owned=1"))
+    expect(page).to_have_url(re.compile(r"(?=.*[?&]missing=1)(?=.*[?&]owned=1)"))
     row = page.locator("tbody tr", has_text="56.65161")
     expect(row).to_contain_text("You own")
     row.locator("a.thumb-missing").click()
@@ -206,4 +218,26 @@ def test_use_a_piece_photo_as_catalog_photo(desk, tag, tmp_path):
     expect(page.locator("#photos [data-gallery]").nth(1)).to_contain_text(f"Front {tag}")
     page.locator('a:has-text("Manage catalog photos")').click()
     expect(page.locator("#photos figcaption", has_text=f"Front {tag}")).to_be_visible()
+    assert errors == []
+
+
+def test_lighted_pieces_you_dont_own(desk, tag):
+    ctx, page, errors = desk
+    set_row = page.locator("tbody tr").filter(has=page.get_by_role("link", name="Barely Bree", exact=True))
+    page.goto("/catalog?q=56.59005")
+    already_owned = "You own" in set_row.inner_text()  # the e2e database may be reused
+    page.goto("/catalog?owned=no&q=56.59005")
+    expect(set_row).to_have_count(0 if already_owned else 1)
+    expect(page.locator("tbody tr", has_text="part of")).to_have_count(0)  # a set's pieces are never listed
+
+    page.goto("/items/new")
+    pick(page, "56.59005", "Barn")  # one of the set's two pieces
+    page.fill("#name", f"Barn {tag}")
+    page.click('button:has-text("Add piece")')
+    page.wait_for_url(re.compile(r"/items/\d+$"))
+
+    page.goto("/catalog?owned=no&q=56.59005")
+    expect(set_row).to_have_count(0)
+    page.goto("/catalog?q=56.59005")
+    expect(set_row).to_contain_text(re.compile(r"You own \d+ of 2 pieces"))
     assert errors == []

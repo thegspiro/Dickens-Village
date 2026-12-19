@@ -161,6 +161,12 @@ dialog.viewer.zoomed .viewer-image { max-width: none; max-height: none; cursor: 
 .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1rem; }
 .stat-value { display: block; font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .stat-label { color: var(--muted); font-size: .85rem; }
+.progress-headline { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; margin: 0 0 .5rem; }
+.progress-bar { display: block; width: 100%; height: .75rem; accent-color: var(--accent); }
+.progress-rows { display: grid; grid-template-columns: max-content max-content; gap: .25rem 1.5rem; margin: .75rem 0; }
+.progress-rows div { display: contents; }
+.progress-rows dt { color: var(--muted); }
+.progress-rows dd { margin: 0; font-variant-numeric: tabular-nums; }
 
 .catalog-lookup { background: #fbf8f2; border: 1px solid var(--line); border-radius: var(--radius); padding: .5rem .9rem .75rem; margin-bottom: 1rem; }
 .catalog-lookup label { margin-top: .25rem; }
