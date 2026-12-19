@@ -248,3 +248,17 @@ def test_dont_own_search_finds_a_set_by_its_pieces_name(logged_in, fake_repo):
     own(fake_repo, ids["part2"])
     body = logged_in.get("/catalog?owned=no&q=Part+One").get_data(as_text=True)
     assert names(body, fake_repo) == [] and "No catalog entries match “Part One” with those filters." in body
+
+
+def test_a_page_past_the_end_goes_to_the_last_page(logged_in, fake_repo):
+    ids = [fake_repo.add_catalog(item_number=f"56.{n:05d}", name=f"Entry {n:03d}", village="dickens")
+           for n in range(101)]
+    assert ">Entry 100</a>" in logged_in.get("/catalog?owned=no&page=2").get_data(as_text=True)
+    own(fake_repo, ids[100])  # the only piece on page 2
+    resp = logged_in.get("/catalog?owned=no&page=2")
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/catalog?owned=no&page=1")
+    body = logged_in.get("/catalog?owned=no&page=2", follow_redirects=True).get_data(as_text=True)
+    assert "100 lighted pieces you don't own." in body and "You own every lighted piece" not in body
+    resp = logged_in.get("/catalog?missing=1&q=Entry&page=5")
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/catalog?q=Entry&missing=1&page=2")
+    assert logged_in.get("/catalog?missing=1&page=2").status_code == 200  # a real page stays put

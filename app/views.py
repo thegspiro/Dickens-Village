@@ -1065,6 +1065,10 @@ def catalog_browse() -> Any:
                                   ("owned", owned), ("page", str(number))) if v}
         return f"{url_for('main.catalog_browse')}?{urlencode(args)}"
 
+    if (filtered or len(query) >= 2) and page > pages:
+        # Past the end (say the only piece on the last page was just added): an empty
+        # page would read as "nothing left", so go to the last page that has entries.
+        return redirect(page_url(pages))
     return render_template("catalog.html", query=query, results=results, total=total, missing=missing,
                            owned=owned, filtered=filtered, page=page, pages=pages, page_url=page_url)
 
