@@ -749,6 +749,18 @@ class MySQLRepository:
                f"WHERE x.parent_key = c.source_key{in_village}))")
         return sql, [village, village] if village else []
 
+    @staticmethod
+    def _counted_entries(village: str | None) -> tuple[str, list[Any]]:
+        """Condition: catalog entry c is one that catalog progress counts, for the
+        village (or, without one, for any village): a top-level entry still on
+        the village's own lighted list. The Summary page's progress and the
+        Catalog page's "don't own" list both use it, so they always agree."""
+        lists = [(v, PROGRESS_LISTS[v]) for v in ([village] if village else PROGRESS_LISTS) if v in PROGRESS_LISTS]
+        if not lists:
+            return "FALSE", []
+        either = " OR ".join(["(c.village = %s AND c.list_name = %s)"] * len(lists))
+        return f"({either}) AND c.parent_key IS NULL AND c.listed = 1", [p for pair in lists for p in pair]
+
     def catalog_progress(self, village: str) -> dict[str, int]:
         """How much of the village's lighted list you own, for the Summary page:
         top-level entries still on the list, each owned if a piece of the village
@@ -758,14 +770,13 @@ class MySQLRepository:
         a total of 0."""
         progress = {"total": 0, "owned": 0, "retired_total": 0, "retired_owned": 0,
                     "current_total": 0, "current_owned": 0}
-        list_name = PROGRESS_LISTS.get(village)
-        if list_name:
+        if village in PROGRESS_LISTS:
             owns, owns_params = self._owns_entry_or_part(village)
+            counted, counted_params = self._counted_entries(village)
             rows = self._all(
                 f"SELECT c.is_current, COUNT(*) AS total, COALESCE(SUM({owns}), 0) AS owned "
-                "FROM catalog_items c WHERE c.village = %s AND c.list_name = %s "
-                "AND c.parent_key IS NULL AND c.listed = 1 GROUP BY c.is_current",
-                [*owns_params, village, list_name],
+                f"FROM catalog_items c WHERE {counted} GROUP BY c.is_current",
+                [*owns_params, *counted_params],
             )
             for row in rows:
                 kind = "current" if row["is_current"] else "retired"
@@ -826,12 +837,10 @@ class MySQLRepository:
             where.append(f"EXISTS (SELECT 1 FROM items i WHERE {owner_sql})")
             params += owner_params
         if not_owned:
-            lists = [PROGRESS_LISTS[village]] if village in PROGRESS_LISTS else (
-                [] if village else list(PROGRESS_LISTS.values()))
+            counted, counted_params = self._counted_entries(village)
             owns, owns_params = self._owns_entry_or_part(village)
-            where.append(f"c.list_name IN ({', '.join(['%s'] * len(lists)) or 'NULL'}) "
-                         f"AND c.parent_key IS NULL AND c.listed = 1 AND NOT {owns}")
-            params += [*lists, *owns_params]
+            where.append(f"{counted} AND NOT {owns}")
+            params += [*counted_params, *owns_params]
         where_sql = " AND ".join(where)
         total = self._one(f"SELECT COUNT(*) AS n FROM catalog_items c WHERE {where_sql}", params)
         parts_owned = ("(SELECT COUNT(DISTINCT x.id) FROM catalog_items x JOIN items i ON i.catalog_id = x.id "

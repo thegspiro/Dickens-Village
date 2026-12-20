@@ -1211,6 +1211,18 @@ def test_catalog_progress_counts_lighted_pieces_and_sets_once(db_config, repo):
     assert repo.catalog_progress("no-such-village")["total"] == 0
 
 
+def test_summary_progress_and_dont_own_list_count_the_same_entries(db_config, repo):
+    _synced(db_config)
+    # A lighted entry with no village (the sync never makes one, but nothing in the table stops it).
+    _sql(db_config, "UPDATE catalog_items SET village = NULL WHERE list_name = 'lighted' "
+                    "AND parent_key IS NULL ORDER BY source_key LIMIT 1")
+    for village in ("dickens", "holy-land"):
+        progress = repo.catalog_progress(village)
+        missing = repo.browse_catalog(not_owned=True, village=village)[1]
+        assert missing == progress["total"] - progress["owned"], village
+    assert repo.browse_catalog(not_owned=True, village="no-such-village")[1] == 0
+
+
 def test_browse_catalog_not_owned_lists_the_missing_lighted_pieces(db_config, repo):
     _synced(db_config)
     carol = _entry_id(db_config, "source_key = %s", (CAROL_SET,))

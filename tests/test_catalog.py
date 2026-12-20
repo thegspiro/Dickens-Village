@@ -412,3 +412,14 @@ def test_edit_form_has_no_owned_note(logged_in, fake_repo, seeded):
     _own(logged_in, seeded["current"])
     (item_id,) = fake_repo.items
     assert 'id="catalog-owned"' not in logged_in.get(f"/items/{item_id}/edit").get_data(as_text=True)
+
+
+def test_each_village_counts_its_own_lighted_list():
+    # The Summary page's progress and the Catalog page's "don't own" list count PROGRESS_LISTS:
+    # each must be a lighted list belonging to that village, or the two pages would disagree.
+    from app.validation import VILLAGES
+
+    assert set(catalog.PROGRESS_LISTS) <= set(VILLAGES)
+    for village, list_name in catalog.PROGRESS_LISTS.items():
+        assert catalog.LIST_VILLAGES[list_name] == village
+        assert list_name in catalog.LIST_LABELS and "accessories" not in list_name

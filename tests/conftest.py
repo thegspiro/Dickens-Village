@@ -386,16 +386,17 @@ class FakeRepository:
         return any(c["id"] in linked for c in self.catalog.values()
                    if c["id"] == row["id"] or c.get("parent_key") == row["source_key"])
 
-    def _progress_entries(self, list_names: list[str], village: str | None) -> list[dict[str, Any]]:
+    def _progress_entries(self, village: str | None) -> list[dict[str, Any]]:
+        villages = [village] if village else list(PROGRESS_LISTS)
         return [r for r in self.catalog.values()
-                if r["list_name"] in list_names and r.get("parent_key") is None and r.get("listed", 1)
-                and (village is None or r.get("village") == village)]
+                if r.get("village") in villages and r["list_name"] == PROGRESS_LISTS.get(r.get("village"))
+                and r.get("parent_key") is None and r.get("listed", 1)]
 
     def catalog_progress(self, village: str) -> dict[str, int]:
         progress = {"total": 0, "owned": 0, "retired_total": 0, "retired_owned": 0,
                     "current_total": 0, "current_owned": 0}
         if village in PROGRESS_LISTS:
-            for row in self._progress_entries([PROGRESS_LISTS[village]], village):
+            for row in self._progress_entries(village):
                 kind = "current" if row["is_current"] else "retired"
                 progress[f"{kind}_total"] += 1
                 progress[f"{kind}_owned"] += int(self._owns_entry_or_part(row, village))
@@ -432,9 +433,7 @@ class FakeRepository:
         if owned_only:
             rows = [r for r in rows if r["id"] in owned]
         if not_owned:
-            lists = [PROGRESS_LISTS[village]] if village in PROGRESS_LISTS else (
-                [] if village else list(PROGRESS_LISTS.values()))
-            missing = {r["id"] for r in self._progress_entries(lists, village)
+            missing = {r["id"] for r in self._progress_entries(village)
                        if not self._owns_entry_or_part(r, village)}
             rows = [r for r in rows if r["id"] in missing]
         rows.sort(key=lambda r: (r.get("parent_name") is not None, r["item_number"] is None, r["item_number"] or "", r["id"]))
