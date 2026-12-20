@@ -14,6 +14,7 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 from app import create_app
+from app.catalog import PROGRESS_LISTS
 from app.config import load_config
 from app.places import PlaceTree, legacy_path
 from app.repository import DuplicatePlace, VersionConflict
@@ -349,7 +350,8 @@ class FakeRepository:
     def add_catalog(self, **fields: Any) -> int:
         new_id = next(self._ids)
         row = {
-            "id": new_id, "list_name": "lighted", "village": None, "item_number": None, "name": "", "details": None,
+            "id": new_id, "source_key": f"k{new_id}", "parent_key": None,
+            "list_name": "lighted", "village": None, "item_number": None, "name": "", "details": None,
             "series": None, "year_issued": None, "year_retired": None, "is_current": 0, "listed": 1,
             "srp_usd": None, "srp_cad": None, "default_category": None,
             "parent_name": None, "parent_item_number": None,
@@ -379,15 +381,44 @@ class FakeRepository:
         return [{**self._catalog_with_photos(h[3]), "owned_count": owned(h[3]["id"])}
                 for h in sorted(hits, key=lambda h: h[:3])][:limit]
 
+    def _owns_entry_or_part(self, row: dict[str, Any], village: str | None) -> bool:
+        linked = {i.get("catalog_id") for i in self.items.values() if village is None or i["village"] == village}
+        return any(c["id"] in linked for c in self.catalog.values()
+                   if c["id"] == row["id"] or c.get("parent_key") == row["source_key"])
+
+    def _progress_entries(self, village: str | None) -> list[dict[str, Any]]:
+        villages = [village] if village else list(PROGRESS_LISTS)
+        return [r for r in self.catalog.values()
+                if r.get("village") in villages and r["list_name"] == PROGRESS_LISTS.get(r.get("village"))
+                and r.get("parent_key") is None and r.get("listed", 1)]
+
+    def catalog_progress(self, village: str) -> dict[str, int]:
+        progress = {"total": 0, "owned": 0, "retired_total": 0, "retired_owned": 0,
+                    "current_total": 0, "current_owned": 0}
+        if village in PROGRESS_LISTS:
+            for row in self._progress_entries(village):
+                kind = "current" if row["is_current"] else "retired"
+                progress[f"{kind}_total"] += 1
+                progress[f"{kind}_owned"] += int(self._owns_entry_or_part(row, village))
+            progress["total"] = progress["retired_total"] + progress["current_total"]
+            progress["owned"] = progress["retired_owned"] + progress["current_owned"]
+        unlinked = sum(1 for i in self.items.values()
+                       if i["village"] == village and i.get("category") == "building" and not i.get("catalog_id"))
+        return {**progress, "unlinked_buildings": unlinked}
+
     def browse_catalog(self, query: str = "", missing_photos: bool = False, owned_only: bool = False,
-                       limit: int = 100, offset: int = 0, village: str | None = None
+                       limit: int = 100, offset: int = 0, village: str | None = None, not_owned: bool = False
                        ) -> tuple[list[dict[str, Any]], int]:
         owned = {}
         for item in self.items.values():
             if item.get("catalog_id") and (village is None or item["village"] == village):
                 owned[item["catalog_id"]] = owned.get(item["catalog_id"], 0) + 1
         if query:
-            listed_hits = {r["id"] for r in self.search_catalog(query, limit=10_000, village=village)}
+            hits = self.search_catalog(query, limit=10_000, village=village)
+            listed_hits = {r["id"] for r in hits}
+            if not_owned:  # a piece's name finds its set
+                sets = {r["parent_key"] for r in hits if r.get("parent_key")}
+                listed_hits |= {r["id"] for r in self.catalog.values() if r["source_key"] in sets}
             q = query.strip().lower()
             rows = [r for r in self.catalog.values()
                     if r["id"] in listed_hits or (not r.get("listed", 1) and r["id"] in owned
@@ -401,9 +432,18 @@ class FakeRepository:
             rows = [r for r in rows if not self.list_catalog_photos(r["id"])]
         if owned_only:
             rows = [r for r in rows if r["id"] in owned]
+        if not_owned:
+            missing = {r["id"] for r in self._progress_entries(village)
+                       if not self._owns_entry_or_part(r, village)}
+            rows = [r for r in rows if r["id"] in missing]
         rows.sort(key=lambda r: (r.get("parent_name") is not None, r["item_number"] is None, r["item_number"] or "", r["id"]))
-        page = [{**self._catalog_with_photos(r), "owned_count": owned.get(r["id"], 0)} for r in rows[offset:offset + limit]]
-        return page, len(rows)
+
+        def counted(row: dict[str, Any]) -> dict[str, Any]:
+            parts = [c["id"] for c in self.catalog.values()
+                     if c.get("parent_key") == row["source_key"] and (c.get("listed", 1) or c["id"] in owned)]
+            return {**self._catalog_with_photos(row), "owned_count": owned.get(row["id"], 0),
+                    "part_count": len(parts), "parts_owned": sum(1 for p in parts if p in owned)}
+        return [counted(r) for r in rows[offset:offset + limit]], len(rows)
 
     def catalog_for_matching(self) -> list[dict[str, Any]]:
         owned = {i.get("catalog_id") for i in self.items.values()}

@@ -15,6 +15,31 @@
   <div class="stat"><span class="stat-value">{{ t.with_box }}</span><span class="stat-label">With original box</span></div>
 </div>
 
+{% if progress.total %}
+{% set missing = progress.total - progress.owned %}
+<section class="card" id="catalog-progress">
+  <h2>Catalog progress</h2>
+  <p class="progress-headline">{{ progress.owned }} of {{ progress.total }} lighted pieces ({{ progress.owned * 100 // progress.total }}%)</p>
+  <progress class="progress-bar" max="{{ progress.total }}" value="{{ progress.owned }}" aria-label="Lighted pieces owned">{{ progress.owned }} of {{ progress.total }}</progress>
+  <dl class="progress-rows">
+    {%- if progress.retired_total %}
+    <div><dt>Retired</dt><dd>{{ progress.retired_owned }} of {{ progress.retired_total }}</dd></div>
+    {%- endif %}
+    {%- if progress.current_total %}
+    <div><dt>Current</dt><dd>{{ progress.current_owned }} of {{ progress.current_total }}</dd></div>
+    {%- endif %}
+  </dl>
+  {% if progress.unlinked_buildings == 1 %}
+  <p class="muted">1 of your buildings isn't linked to the catalog, so it isn't counted.</p>
+  {% elif progress.unlinked_buildings %}
+  <p class="muted">{{ progress.unlinked_buildings }} of your buildings aren't linked to the catalog, so they aren't counted.</p>
+  {% endif %}
+  {% if missing %}
+  <p><a href="{{ url_for('main.catalog_browse', owned='no') }}">See the {{ missing }} you don't own →</a></p>
+  {% endif %}
+</section>
+{% endif %}
+
 <div class="columns">
 <section class="card">
   <h2>By category</h2>

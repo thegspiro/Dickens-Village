@@ -80,6 +80,13 @@ LIST_VILLAGES = {
     "holy-land-accessories": "holy-land",
 }
 
+# The list each village's catalog progress counts (the Summary page): its lighted
+# pieces only. Accessories, its own and the General Village Accessories, never count.
+PROGRESS_LISTS = {
+    "dickens": "lighted",
+    "holy-land": "holy-land-lighted",
+}
+
 
 def list_label(list_name: str | None) -> str:
     """ "Lighted", "General Village Accessories"; a list with no label reads as its name."""

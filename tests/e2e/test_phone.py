@@ -635,4 +635,46 @@ def test_phone_app_notes_pieces_you_already_own(phone, tag):
     expect(note).to_have_text(f"You already own {owned} of these. You can still add another.")
     page.click('button:has-text("Remove link")')
     expect(note).to_be_hidden()
+
+
+def lighted_owned(page):
+    page.goto("/summary")
+    headline = page.locator("#catalog-progress .progress-headline").inner_text()
+    owned, total = re.match(r"(\d+) of (\d+) lighted pieces", headline).groups()
+    return int(owned), int(total)
+
+
+def add_from_lookup(page, number, name, tag):
+    page.goto("/items/new")
+    page.fill("#catalog-lookup", number)
+    option = page.locator("#catalog-results [role=option]", has_text=name).first
+    expect(option).to_be_visible()
+    option.click()
+    expect(page.locator("#name")).to_have_value(name)
+    page.fill("#name", f"{name} {tag}")
+    page.click('button:has-text("Add piece")')
+    page.wait_for_url(re.compile(r"/items/\d+$"))
+
+
+def test_summary_progress_fits_a_phone_and_counts_a_set_once(phone, tag):
+    ctx, page, errors = phone
+    # The set 56.55530 "Oliver Twist" (Brownlow House and Maylie Cottage); no other test uses it,
+    # but the e2e database may be reused, so check first whether it's already owned.
+    page.goto("/catalog?q=56.55530")
+    set_row = page.locator("tbody tr").filter(has=page.get_by_role("link", name="Oliver Twist", exact=True))
+    already_owned = "You own" in set_row.inner_text()
+    before, total = lighted_owned(page)
+    add_from_lookup(page, "56.55530", "Brownlow House", tag)  # one piece of the set: the set is owned
+    with_part, _ = lighted_owned(page)
+    assert with_part == before + (0 if already_owned else 1)
+    add_from_lookup(page, "56.55530", "Oliver Twist", tag)  # the set itself: already counted
+    assert lighted_owned(page) == (with_part, total)
+
+    expect(page.locator("#catalog-progress progress")).to_have_attribute("value", str(with_part))
+    block = page.locator("#catalog-progress")
+    assert block.evaluate("e => e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")  # the whole page fits
+    page.locator("#catalog-progress a", has_text="you don't own").click()
+    page.wait_for_url(re.compile(r"/catalog\?owned=no"))
+    expect(page.locator(".catalog-count")).to_contain_text(f"{total - with_part} lighted pieces you don't own.")
     assert errors == []

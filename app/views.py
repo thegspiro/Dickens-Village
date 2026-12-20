@@ -1044,25 +1044,38 @@ CATALOG_PAGE_SIZE = 100
 def catalog_browse() -> Any:
     query = " ".join(request.args.get("q", "").split())[:100]
     missing = request.args.get("missing") == "1"
-    owned = request.args.get("owned") == "1"
+    # "1": entries a piece you own is linked to; "no": the village's lighted pieces you
+    # don't own (as the Summary page's progress counts them); anything else: all.
+    owned = request.args.get("owned", "")
+    if owned not in ("1", "no"):
+        owned = ""
     page = parse_positive_int(request.args.get("page")) or 1
-    filtered = missing or owned
+    filtered = missing or bool(owned)
     results: list[dict[str, Any]] = []
     total = 0
     if filtered or len(query) >= 2:
         results, total = repo().browse_catalog(query if len(query) >= 2 else "", missing_photos=missing,
-                                               owned_only=owned, limit=CATALOG_PAGE_SIZE,
-                                               offset=(page - 1) * CATALOG_PAGE_SIZE,
+                                               owned_only=owned == "1", not_owned=owned == "no",
+                                               limit=CATALOG_PAGE_SIZE, offset=(page - 1) * CATALOG_PAGE_SIZE,
                                                village=current_village())
     pages = max(math.ceil(total / CATALOG_PAGE_SIZE), 1)
 
     def page_url(number: int) -> str:
         args = {k: v for k, v in (("q", query), ("missing", "1" if missing else ""),
-                                  ("owned", "1" if owned else ""), ("page", str(number))) if v}
+                                  ("owned", owned), ("page", str(number))) if v}
         return f"{url_for('main.catalog_browse')}?{urlencode(args)}"
 
+    if (filtered or len(query) >= 2) and page > pages:
+        # Past the end (say the only piece on the last page was just added): an empty
+        # page would read as "nothing left", so go to the last page that has entries.
+        return redirect(page_url(pages))
+    # "You own every lighted piece" only when that's why "don't own" is empty, not
+    # because "No photos yet" left out the missing pieces that already have photos.
+    all_owned = owned == "no" and not results and not query and (
+        not missing or repo().browse_catalog(not_owned=True, limit=1, village=current_village())[1] == 0)
     return render_template("catalog.html", query=query, results=results, total=total, missing=missing,
-                           owned=owned, filtered=filtered, page=page, pages=pages, page_url=page_url)
+                           owned=owned, filtered=filtered, page=page, pages=pages, page_url=page_url,
+                           all_owned=all_owned)
 
 
 MAX_BULK_FILES = 500
@@ -1341,7 +1354,7 @@ def summary() -> Any:
     }
     overall = {field: money.total(rows, field, settings) for field in ("total_paid", "total_value")}
     return render_template("summary.html", summary=summary_data, money_overall=overall,
-                           money_by_category=by_category)
+                           money_by_category=by_category, progress=repo().catalog_progress(current_village()))
 
 
 # -- settings ------------------------------------------------------------------
