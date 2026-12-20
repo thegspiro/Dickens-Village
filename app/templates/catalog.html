@@ -62,10 +62,10 @@
     {% if page < pages %}<a href="{{ page_url(page + 1) }}">Next →</a>{% endif %}
   </nav>
   {% endif %}
-  {% elif owned == 'no' and not missing and not query %}
+  {% elif all_owned %}
   <p class="card">You own every lighted piece.</p>
   {% elif missing and not query %}
-  <p class="card">Every {{ {'1': 'catalog entry for a piece you own', 'no': "lighted piece you don't own"}.get(owned, 'catalog entry') }} has at least one reference photo.</p>
+  <p class="card">Every {% if owned == '1' %}catalog entry for a piece you own{% elif owned == 'no' %}lighted piece you don't own{% else %}catalog entry{% endif %} has at least one reference photo.</p>
   {% else %}
   <p class="card">No catalog entries match{% if query %} “{{ query }}”{% endif %}{% if filtered %} with those filters{% endif %}.</p>
   {% endif %}

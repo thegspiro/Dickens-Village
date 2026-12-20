@@ -274,3 +274,16 @@ def test_set_piece_counts_follow_the_lists(logged_in, fake_repo):
     fake_repo.catalog[ids["part1"]]["listed"] = 0  # off the lists, but you own it: still counted
     row = next(r for r in fake_repo.browse_catalog("Carol Set", village="dickens")[0] if r["name"] == "Carol Set")
     assert (row["part_count"], row["parts_owned"]) == (1, 1)
+
+
+def test_dont_own_with_no_photos_yet_says_when_you_own_everything(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    for key in ("set", "older", "new"):
+        own(fake_repo, ids[key])
+    fake_repo.add_catalog_photo(ids["old"], "a" * 32 + ".jpg", None)  # the one you don't own has a photo
+    body = logged_in.get("/catalog?owned=no&missing=1").get_data(as_text=True)
+    assert "Every lighted piece you don't own has at least one reference photo." in body
+    assert "You own every lighted piece." not in body
+    own(fake_repo, ids["old"])
+    body = logged_in.get("/catalog?owned=no&missing=1").get_data(as_text=True)
+    assert "You own every lighted piece." in body and "has at least one reference photo" not in body

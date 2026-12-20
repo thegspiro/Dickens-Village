@@ -1069,8 +1069,13 @@ def catalog_browse() -> Any:
         # Past the end (say the only piece on the last page was just added): an empty
         # page would read as "nothing left", so go to the last page that has entries.
         return redirect(page_url(pages))
+    # "You own every lighted piece" only when that's why "don't own" is empty, not
+    # because "No photos yet" left out the missing pieces that already have photos.
+    all_owned = owned == "no" and not results and not query and (
+        not missing or repo().browse_catalog(not_owned=True, limit=1, village=current_village())[1] == 0)
     return render_template("catalog.html", query=query, results=results, total=total, missing=missing,
-                           owned=owned, filtered=filtered, page=page, pages=pages, page_url=page_url)
+                           owned=owned, filtered=filtered, page=page, pages=pages, page_url=page_url,
+                           all_owned=all_owned)
 
 
 MAX_BULK_FILES = 500
