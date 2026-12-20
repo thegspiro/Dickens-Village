@@ -31,9 +31,16 @@ FAKE_COMPOSE = r"""#!/bin/sh
 { printf '%s' "$*" | tr '\n' ' '; echo; } >> "$FAKE_LOG"
 state="$FAKE_STATE"
 in_list() { for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }
+# FAKE_KILL_AT: send SIGTERM to the running update.sh (its pid is in the lock)
+# when a call starts with this text, as Ctrl-C or a shutdown would.
+if [ -n "${FAKE_KILL_AT:-}" ]; then
+  case "$*" in "$FAKE_KILL_AT"*) kill -TERM "$(cat "$FAKE_LOCK/pid")" ;; esac
+fi
 case "$1" in
   build)
     sha=$(git rev-parse HEAD) || exit 70
+    # FAKE_STUCK_INDEX: leave git's index locked, so putting the code back fails.
+    if [ -n "${FAKE_STUCK_INDEX:-}" ]; then : > .git/index.lock; fi
     if in_list "$sha" "${FAKE_BUILD_FAIL:-}"; then echo "fake build failed" >&2; exit 1; fi
     printf '%s\n' "$sha" > "$state/built"
     exit 0 ;;
@@ -182,6 +189,7 @@ class Install:
             "FAKE_LOG": str(self.compose_log), "FAKE_STATE": str(self.state),
             "FAKE_UPLOADS": str(self.uploads), "FAKE_CHECKS": str(self.checks),
             "FAKE_CURL_LOG": str(self.curl_log),
+            "FAKE_LOCK": str(self.clone / ".git" / "dickens-update.lock"),
             **env,
         })
         return subprocess.run([*self.shell, str(self.clone / "scripts" / "update.sh"), *args],
@@ -281,7 +289,10 @@ def test_refuses_commits_not_on_github(install):
     ({"UPDATE_GITHUB_REPO": "a/b/c"}, "owner/name"),
     ({"UPDATE_GITHUB_REPO": "../x"}, "owner/name"),
     ({"UPDATE_GITHUB_REPO": "a b/c"}, "owner/name"),
-], ids=["branch-option", "branch-space", "timeout-word", "timeout-empty", "repo-slashes", "repo-dots", "repo-space"])
+    ({"KEEP": "abc"}, "KEEP"),
+    ({"KEEP": "0"}, "KEEP"),
+], ids=["branch-option", "branch-space", "timeout-word", "timeout-empty", "repo-slashes", "repo-dots", "repo-space",
+        "keep-word", "keep-zero"])
 def test_rejects_bad_settings(install, env, message):
     install.publish()
     old = install.head()
@@ -296,6 +307,23 @@ def test_rejects_extra_arguments(install):
     result = install.run("one", "two")
     assert result.returncode == 1
     assert "usage" in result.stderr.lower()
+
+
+def test_shows_gits_message_when_git_cannot_use_the_clone(install):
+    shutil.move(install.clone / ".git", install.tmp / "moved.git")
+    result = install.run()
+    assert result.returncode == 1
+    assert "not a git repository" in result.stderr  # git's own words
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() != 0, reason="needs root, as Unraid's User Scripts run")
+def test_shows_gits_message_about_a_clone_owned_by_someone_else(install):
+    for path in [install.clone, *install.clone.rglob("*")]:
+        os.chown(path, 12345, 12345, follow_symlinks=False)
+    result = install.run()
+    assert result.returncode == 1
+    assert "dubious ownership" in result.stderr
+    assert "safe.directory" in result.stderr
 
 
 def test_needs_a_github_repo(install):
@@ -320,14 +348,15 @@ def test_asks_github_about_the_new_commit(install):
 
 
 @pytest.mark.parametrize("url", ["git@github.com:someone/fork.git", "ssh://git@github.com/someone/fork",
-                                 "https://github.com/someone/fork/"])
+                                 "https://github.com/someone/fork/", "https://x-token:secret@github.com/someone/fork.git"])
 def test_reads_the_repo_from_other_github_urls(install, url):
     new = install.publish()
     git(install.clone, "config", f"url.{install.upstream}.insteadOf", url)
     git(install.clone, "remote", "set-url", "origin", url)
-    install.run(str(install.tmp / "backups"))
+    result = install.run(str(install.tmp / "backups"))
     (call,) = install.curl_calls()
     assert f"/repos/someone/fork/commits/{new}/check-runs" in call
+    assert "secret" not in output(result) + call
 
 
 def test_github_repo_can_be_set(install):
@@ -375,7 +404,21 @@ def test_more_checks_than_one_page_is_not_a_pass(install):
     result = install.run()
     assert result.returncode == 0, output(result)
     assert "Not updating" in result.stdout
+    assert "more than 100 checks" in result.stdout
+    assert "((" not in result.stdout
     assert install.head() == old
+
+
+def test_only_skipped_checks_is_not_a_pass(install):
+    install.publish()
+    install.set_checks([("Python tests", "completed", "skipped"), ("Docker image builds", "completed", "neutral")])
+    old = install.head()
+    result = install.run(str(install.tmp / "backups"))
+    assert result.returncode == 0, output(result)
+    assert "Not updating" in result.stdout
+    assert "none of them ran" in result.stdout
+    assert install.head() == old
+    assert not deployed(install)
 
 
 @pytest.mark.parametrize("conclusion", ["skipped", "neutral"])
@@ -426,6 +469,7 @@ def test_lock_held_by_a_running_update(install):
     result = install.run()
     assert result.returncode == 1
     assert "Another update" in result.stderr
+    assert str(lock) in result.stderr  # how to clear it if that pid is not an update
     assert install.head() == old
     assert lock.exists()  # not ours to remove
 
@@ -592,11 +636,126 @@ def test_rollback_that_does_not_come_up_either(install):
     assert "previous version did not come up either" in result.stderr
 
 
-def test_rolled_back_update_is_tried_again_next_run(install):
+def rolled_back_marker(install: Install) -> Path:
+    return install.clone / ".git" / "dickens-update.rolled-back"
+
+
+def unfinished_marker(install: Install) -> Path:
+    return install.clone / ".git" / "dickens-update.unfinished"
+
+
+def test_rolled_back_release_is_not_tried_again(install):
+    old = install.head()
     new = install.publish()
-    install.run(str(install.tmp / "backups"), UPDATE_HEALTH_TIMEOUT="0", FAKE_UNHEALTHY=new)
+    first_night = install.run(str(install.tmp / "backups"), UPDATE_HEALTH_TIMEOUT="0", FAKE_UNHEALTHY=new)
+    assert first_night.returncode == 1
+    (clean_backup,) = backups(install.tmp / "backups")
+    calls_before = len(install.compose_calls())
     # backup.sh names backups by the second; real runs are a night apart.
     result = install.run(str(install.tmp / "next-night"), UPDATE_HEALTH_TIMEOUT="0")
     assert result.returncode == 0, output(result)
-    assert install.head() == new
+    assert "Not updating" in result.stdout
+    assert f"{new[:7]} was rolled back" in result.stdout
+    assert str(clean_backup) in result.stdout  # still the backup from before that release
+    assert str(rolled_back_marker(install)) in result.stdout  # how to try it again
+    assert install.head() == old
+    assert install.running() == old
+    assert not backups(install.tmp / "next-night")
+    assert not any(c.startswith(("build", "up")) for c in install.compose_calls()[calls_before:])
+
+
+def test_rolled_back_release_is_tried_again_once_the_marker_is_removed(install):
+    new = install.publish()
+    install.run(str(install.tmp / "backups"), UPDATE_HEALTH_TIMEOUT="0", FAKE_UNHEALTHY=new)
+    rolled_back_marker(install).unlink()
+    result = install.run(str(install.tmp / "next-night"), UPDATE_HEALTH_TIMEOUT="0")
+    assert result.returncode == 0, output(result)
     assert install.running() == new
+
+
+def test_newer_release_after_a_rollback_is_tried(install):
+    bad = install.publish()
+    install.run(str(install.tmp / "backups"), UPDATE_HEALTH_TIMEOUT="0", FAKE_UNHEALTHY=bad)
+    fixed = install.publish("README.md", "third\n", "Fix the release")
+    result = install.run(str(install.tmp / "next-night"), UPDATE_HEALTH_TIMEOUT="0")
+    assert result.returncode == 0, output(result)
+    assert install.head() == fixed
+    assert install.running() == fixed
+    assert not rolled_back_marker(install).exists()
+    assert not unfinished_marker(install).exists()
+
+
+def test_successful_update_leaves_no_markers(install):
+    install.publish()
+    result = install.run(str(install.tmp / "backups"))
+    assert result.returncode == 0, output(result)
+    assert not unfinished_marker(install).exists()
+    assert not rolled_back_marker(install).exists()
+
+
+def test_build_failure_leaves_no_unfinished_marker(install):
+    new = install.publish()
+    install.run(str(install.tmp / "backups"), FAKE_BUILD_FAIL=new)
+    assert not unfinished_marker(install).exists()
+
+
+# -- interrupted updates ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("at", ["build", "up -d", "exec -T app python -c"], ids=["build", "up", "health"])
+def test_interrupted_update_is_reported_until_checked(install, at):
+    old = install.head()
+    new = install.publish()
+    dest = install.tmp / "backups"
+    result = install.run(str(dest), FAKE_KILL_AT=at, UPDATE_HEALTH_TIMEOUT="0")
+    assert result.returncode == 1
+    assert "Interrupted" in result.stderr
+    assert unfinished_marker(install).exists()
+    assert not lock_dir(install).exists()
+
+    calls_before = len(install.compose_calls())
+    later = install.run(str(install.tmp / "next-night"))
+    assert later.returncode == 1
+    text = later.stderr
+    assert "did not finish" in text
+    assert old[:7] in text and new[:7] in text
+    assert str(backups(dest)[0]) in text
+    assert str(unfinished_marker(install)) in text
+    assert "Already up to date" not in later.stdout
+    assert not install.curl_calls()[1:]  # GitHub was not asked again
+    assert len(install.compose_calls()) == calls_before
+    assert not lock_dir(install).exists()
+
+
+def test_interrupted_before_any_change_is_not_reported(install):
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_KILL_AT="exec -T app python -I")
+    assert result.returncode == 1
+    assert "Interrupted" in result.stderr
+    assert not unfinished_marker(install).exists()
+    later = install.run(str(install.tmp / "next-night"))
+    assert later.returncode == 0, output(later)
+    assert install.running() == new
+
+
+def test_code_that_could_not_be_put_back_is_reported_next_run(install):
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_BUILD_FAIL=new, FAKE_STUCK_INDEX="1")
+    assert result.returncode == 1
+    assert "Could not put the code back" in result.stderr
+    later = install.run(str(install.tmp / "next-night"))
+    assert later.returncode == 1
+    assert "did not finish" in later.stderr
+
+
+def test_rollback_that_cannot_rebuild_says_what_is_running(install):
+    old = install.head()
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), UPDATE_HEALTH_TIMEOUT="0",
+                         FAKE_UNHEALTHY=new, FAKE_BUILD_FAIL=old)
+    assert result.returncode == 1
+    assert install.head() == old
+    assert install.running() == new
+    assert f"Could not rebuild {old[:7]}" in result.stderr
+    assert f"still running {new[:7]}" in result.stderr
+    assert unfinished_marker(install).exists()

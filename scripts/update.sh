@@ -18,7 +18,13 @@
 #   6. restarts the app (pending migrations run on start, as always) and waits
 #      for /healthz. If the app does not come up, the previous version is built
 #      and started again. Database changes the new version made are not undone:
-#      restore the backup from step 4 if you need to. The next run tries again.
+#      restore the backup from step 4 if you need to. A version that was rolled
+#      back is not tried again (.git/dickens-update.rolled-back says which); the
+#      next newer one is.
+#
+# If a run stops after step 5 began (Ctrl-C, a shutdown), the clone and the
+# running app may not match. .git/dickens-update.unfinished records it, and
+# every later run stops and says what to check until you remove that file.
 #
 # Settings (environment variables):
 #   DOCKER_COMPOSE         the compose command (default: "docker compose")
@@ -37,8 +43,9 @@ set -eu
 COMPOSE="${DOCKER_COMPOSE:-docker compose}"
 
 # Reads GitHub's check-runs answer on stdin and prints one line: "passed N",
-# "pending NAMES", "failed NAMES" or "none". Runs in the app container, so the
-# host needs no Python. (No single quotes in here: it is a single-quoted string.)
+# "pending NAMES", "failed NAMES", "skipped" (none of them ran), "toomany N" or
+# "none". Runs in the app container, so the host needs no Python. (No single
+# quotes in here: it is a single-quoted string.)
 CHECKS_PY='
 import json, sys
 data = json.load(sys.stdin)
@@ -49,13 +56,15 @@ done_ok = ("success", "neutral", "skipped")
 failed = [name(r) for r in runs if r.get("status") == "completed" and r.get("conclusion") not in done_ok]
 pending = [name(r) for r in runs if r.get("status") != "completed"]
 if data.get("total_count", len(runs)) > len(runs):
-    print("failed (more than %d checks, so not all of them could be read)" % len(runs))
+    print("toomany %d" % data["total_count"])
 elif not runs:
     print("none")
 elif failed:
     print("failed " + ", ".join(failed))
 elif pending:
     print("pending " + ", ".join(pending))
+elif not any(r.get("conclusion") == "success" for r in runs):
+    print("skipped")
 else:
     print("passed %d" % len(runs))
 '
@@ -63,9 +72,18 @@ else:
 # The container's own health check (see the Dockerfile).
 HEALTH_PY="import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"
 
-log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+now() { date '+%Y-%m-%d %H:%M:%S'; }
+log() { printf '%s %s\n' "$(now)" "$*"; }
 fail() { log "ERROR: $*" >&2; exit 1; }
 short() { git rev-parse --short "$1"; }
+
+# Ctrl-C, kill or a shutdown. After the code has moved, the unfinished marker
+# stays, so the next run says what to check.
+# shellcheck disable=SC2329  # called by the trap in main
+interrupted() {
+  log "Interrupted $stage." >&2
+  exit 1
+}
 
 # A folder in .git marks a running update. A lock whose process is gone (the
 # server rebooted mid-update) is cleared; one without a pid is left alone.
@@ -79,7 +97,7 @@ take_lock() {
     ''|*[!0-9]*) fail "Another update seems to be starting ($lock exists). If no update is running, remove that folder." ;;
   esac
   if kill -0 "$pid" 2>/dev/null; then
-    fail "Another update (process $pid) is running."
+    fail "Another update (process $pid) is running. If process $pid is not an update, remove $lock."
   fi
   log "Clearing the lock left by an update that stopped (process $pid)."
   rm -rf -- "$lock"
@@ -94,6 +112,12 @@ github_repo() {
     # The URL is never printed: it may hold a password.
     case "$url" in
       https://github.com/*) repo=${url#https://github.com/} ;;
+      https://*@github.com/*)
+        # A user name or token before the host; it must not hide a different host.
+        userinfo=${url#https://}
+        userinfo=${userinfo%%@github.com/*}
+        case "$userinfo" in */*) fail "The origin remote is not a github.com URL; set UPDATE_GITHUB_REPO=owner/name." ;; esac
+        repo=${url#https://"$userinfo"@github.com/} ;;
       git@github.com:*) repo=${url#git@github.com:} ;;
       ssh://git@github.com/*) repo=${url#ssh://git@github.com/} ;;
       *) fail "The origin remote is not a github.com URL; set UPDATE_GITHUB_REPO=owner/name." ;;
@@ -108,7 +132,7 @@ github_repo() {
   esac
 }
 
-# Sets verdict to "passed N", "pending ...", "failed ..." or "none" for commit $1.
+# Sets verdict (see CHECKS_PY) for commit $1.
 github_checks() {
   checks="$lock/checks.json"
   curl -fsSL --max-time 30 -A "dickens-village-update" \
@@ -146,13 +170,47 @@ wait_healthy() {
 start_and_check() {
   # shellcheck disable=SC2086
   $COMPOSE up -d || return 1
-  log "Waiting up to ${health_timeout}s for the app to answer /healthz..."
+  log "Waiting about ${health_timeout}s for the app to answer /healthz..."
   wait_healthy
 }
 
+# Leaves the unfinished marker if git can't: the next run reports it.
 put_code_back() {
   git reset -q --keep "$old" \
     || fail "$1 Could not put the code back to $(short "$old"): run 'git reset --keep $old' in $root."
+}
+
+# Marker files in .git: one line per field.
+write_marker() {
+  file=$1
+  shift
+  if ! { printf '%s\n' "$@" > "$file.tmp" && mv -f -- "$file.tmp" "$file"; }; then
+    fail "Could not write $file."
+  fi
+}
+
+# Stops every run until the user has checked an update that did not finish.
+check_unfinished() {
+  [ -e "$unfinished" ] || return 0
+  m_old='' m_new='' m_date='' m_backup=''
+  { IFS= read -r m_old; IFS= read -r m_new; IFS= read -r m_date; IFS= read -r m_backup; } < "$unfinished" || true
+  log "ERROR: The update from $(short "${m_old:-?}" 2>/dev/null || echo '?') to $(short "${m_new:-?}" 2>/dev/null || echo '?') started ${m_date:-?} did not finish (it was interrupted, or the code could not be put back)." >&2
+  log "  The clone is on $(short HEAD 2>/dev/null || echo '?'), and the app may be running either version." >&2
+  log "  The backup from before that update is in ${m_backup:-?}." >&2
+  log "  To finish it, run 'docker compose up -d --build' in $root. To go back, run 'git reset --keep ${m_old:-OLD}' there first." >&2
+  fail "Then remove $unfinished, and updates start again."
+}
+
+# A version that was rolled back is not tried again until a newer one appears.
+skip_rolled_back() {
+  [ -e "$rolled_back" ] || return 1
+  r_sha='' r_date='' r_backup=''
+  { IFS= read -r r_sha; IFS= read -r r_date; IFS= read -r r_backup; } < "$rolled_back" || true
+  [ "$r_sha" = "$new" ] || return 1
+  log "Not updating: $(short "$new") was rolled back on ${r_date:-?} because it did not come up."
+  log "  The backup from before it is in ${r_backup:-?}."
+  log "  Waiting for a newer version. To try $(short "$new") again, remove $rolled_back."
+  return 0
 }
 
 main() {
@@ -169,12 +227,18 @@ main() {
   esac
   health_timeout=$(printf '%s\n' "$health_timeout" | sed 's/^0*//')  # "010" -> 10 (not octal)
   health_timeout=${health_timeout:-0}
+  if [ -n "${KEEP:-}" ]; then
+    case "$KEEP" in *[!0-9]*) fail "KEEP must be a whole number" ;; esac
+    case "$KEEP" in *[!0]*) ;; *) fail "KEEP must be at least 1" ;; esac
+  fi
 
   root=$(cd -- "$(dirname -- "$0")/.." && pwd -P) || fail "Can't find the install folder."
   cd -- "$root"
   [ -f docker-compose.yml ] || fail "$root has no docker-compose.yml: run the update.sh inside your install."
-  git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || fail "$root is not a git clone. Install with git clone to use automatic updates."
+  # git's own message (no repository, or "dubious ownership" when another user
+  # owns the clone) is shown above this one.
+  git rev-parse --is-inside-work-tree >/dev/null \
+    || fail "git can't use $root (see git's message above). Automatic updates need an install made with git clone."
 
   branch=$(git check-ref-format --branch "${UPDATE_BRANCH:-main}" 2>/dev/null) \
     || fail "UPDATE_BRANCH is not a branch name: ${UPDATE_BRANCH:-main}"
@@ -185,10 +249,15 @@ main() {
     case "$dest" in /*) ;; *) dest="$caller_dir/$dest" ;; esac
   fi
 
-  lock="$(git rev-parse --absolute-git-dir)/dickens-update.lock"
+  state_dir=$(git rev-parse --absolute-git-dir)
+  lock="$state_dir/dickens-update.lock"
+  unfinished="$state_dir/dickens-update.unfinished"
+  rolled_back="$state_dir/dickens-update.rolled-back"
+  stage="before anything was changed"
   take_lock
   trap 'rm -rf -- "$lock"' EXIT
-  trap 'exit 1' INT TERM HUP
+  trap interrupted INT TERM HUP
+  check_unfinished
 
   current=$(git symbolic-ref --quiet --short HEAD) \
     || fail "The clone is not on a branch; check out $branch first."
@@ -207,6 +276,9 @@ main() {
   fi
   git merge-base --is-ancestor "$old" "$new" \
     || fail "The clone has commits that are not on GitHub's $branch. Not updating."
+  if skip_rolled_back; then
+    return 0
+  fi
 
   log "GitHub has a newer version: $(short "$new") (running $(short "$old")). Checking its tests..."
   github_checks "$new"
@@ -214,6 +286,8 @@ main() {
     "passed "*) log "All ${verdict#passed } checks passed on $(short "$new")." ;;
     "pending "*) log "Not updating yet: checks are still running on $(short "$new") (${verdict#pending }). Trying again next time."; return 0 ;;
     "failed "*) log "Not updating: checks failed on $(short "$new") (${verdict#failed }). Waiting for a newer version."; return 0 ;;
+    skipped) log "Not updating: every check on $(short "$new") was skipped, so none of them ran. Waiting for a newer version."; return 0 ;;
+    "toomany "*) log "Not updating: GitHub lists ${verdict#toomany } checks on $(short "$new"), and more than 100 checks can't all be read. Waiting for a newer version."; return 0 ;;
     none) log "Not updating yet: GitHub has no checks for $(short "$new"). Trying again next time."; return 0 ;;
     *) fail "Unexpected answer about GitHub's checks: $verdict" ;;
   esac
@@ -221,8 +295,12 @@ main() {
   log "Backing up before updating..."
   backup "$dest"
 
-  git merge --ff-only -q "$new" \
-    || fail "Could not move the clone to $(short "$new") (see git's message above). Nothing was updated."
+  write_marker "$unfinished" "$old" "$new" "$(now)" "$backup_path"
+  stage="while updating from $(short "$old") to $(short "$new"): the next run says what to check"
+  if ! git merge --ff-only -q "$new"; then
+    rm -f -- "$unfinished"
+    fail "Could not move the clone to $(short "$new") (see git's message above). Nothing was updated."
+  fi
   log "Changes in this update:"
   git log --format='%h %s' -n 20 "$old..$new" | while IFS= read -r line; do log "  $line"; done
 
@@ -230,11 +308,13 @@ main() {
   # shellcheck disable=SC2086
   if ! $COMPOSE build; then
     put_code_back "The build failed."
+    rm -f -- "$unfinished"
     fail "The build failed, so nothing was updated: still running $(short "$old")."
   fi
 
   log "Starting $(short "$new")..."
   if start_and_check; then
+    rm -f -- "$unfinished" "$rolled_back"
     log "Updated $(short "$old") -> $(short "$new"). The backup from before the update is in $backup_path."
     return 0
   fi
@@ -243,8 +323,13 @@ main() {
   put_code_back "$(short "$new") did not come up."
   log "Building and starting $(short "$old") again..."
   # shellcheck disable=SC2086
-  if $COMPOSE build && start_and_check; then
-    fail "Rolled back to $(short "$old"): $(short "$new") did not come up (see docker compose logs app). If it changed the database, that change is not undone; the backup from before the update is in $backup_path. The next run tries again."
+  if ! $COMPOSE build; then
+    fail "Could not rebuild $(short "$old") to roll back: the clone is on $(short "$old"), but the app is still running $(short "$new"), which did not come up. See docker compose logs app; the backup from before the update is in $backup_path."
+  fi
+  if start_and_check; then
+    write_marker "$rolled_back" "$new" "$(now)" "$backup_path"
+    rm -f -- "$unfinished"
+    fail "Rolled back to $(short "$old"): $(short "$new") did not come up (see docker compose logs app). If it changed the database, that change is not undone; the backup from before the update is in $backup_path. $(short "$new") won't be tried again: the next runs wait for a newer version."
   fi
   fail "The previous version did not come up either. See docker compose logs app; the backup from before the update is in $backup_path."
 }
