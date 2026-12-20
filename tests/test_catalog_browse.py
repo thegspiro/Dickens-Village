@@ -262,3 +262,15 @@ def test_a_page_past_the_end_goes_to_the_last_page(logged_in, fake_repo):
     resp = logged_in.get("/catalog?missing=1&q=Entry&page=5")
     assert resp.status_code == 302 and resp.headers["Location"].endswith("/catalog?q=Entry&missing=1&page=2")
     assert logged_in.get("/catalog?missing=1&page=2").status_code == 200  # a real page stays put
+
+
+def test_set_piece_counts_follow_the_lists(logged_in, fake_repo):
+    ids = progress_catalog(fake_repo)
+    own(fake_repo, ids["part1"])
+    fake_repo.catalog[ids["part2"]]["listed"] = 0  # a correction took it off the lists: no longer a piece of the set
+    own(fake_repo, ids["part2"], village="holy-land")  # another village's link doesn't keep it
+    body = logged_in.get("/catalog?q=Carol+Set").get_data(as_text=True)
+    assert '<span class="badge">You own 1 of 1 piece</span>' in body
+    fake_repo.catalog[ids["part1"]]["listed"] = 0  # off the lists, but you own it: still counted
+    row = next(r for r in fake_repo.browse_catalog("Carol Set", village="dickens")[0] if r["name"] == "Carol Set")
+    assert (row["part_count"], row["parts_owned"]) == (1, 1)

@@ -1211,6 +1211,22 @@ def test_catalog_progress_counts_lighted_pieces_and_sets_once(db_config, repo):
     assert repo.catalog_progress("no-such-village")["total"] == 0
 
 
+def test_set_piece_counts_follow_the_lists(db_config, repo):
+    _synced(db_config)
+    carol = _entry_id(db_config, "source_key = %s", (CAROL_SET,))
+    p1, p2, p3 = (r["id"] for r in _sql(db_config, "SELECT id FROM catalog_items WHERE parent_key = %s "
+                                                   "ORDER BY source_key", (CAROL_SET,)))
+    repo.create_item({**item(name="Fezziwig"), "catalog_id": p1})
+    repo.create_item({**item(name="Elsewhere", village="holy-land"), "catalog_id": p2})
+    # A correction takes all three pieces off the lists: only the one you own here still counts.
+    _sql(db_config, "UPDATE catalog_items SET listed = 0 WHERE id IN (%s, %s, %s)", (p1, p2, p3))
+    row = next(r for r in repo.browse_catalog("56.65005", village="dickens")[0] if r["id"] == carol)
+    assert (row["part_count"], row["parts_owned"]) == (1, 1)
+    _sql(db_config, "UPDATE catalog_items SET listed = 1 WHERE id = %s", (p3,))
+    row = next(r for r in repo.browse_catalog("56.65005", village="dickens")[0] if r["id"] == carol)
+    assert (row["part_count"], row["parts_owned"]) == (2, 1)
+
+
 def test_summary_progress_and_dont_own_list_count_the_same_entries(db_config, repo):
     _synced(db_config)
     # A lighted entry with no village (the sync never makes one, but nothing in the table stops it).

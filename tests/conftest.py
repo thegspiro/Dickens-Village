@@ -439,7 +439,8 @@ class FakeRepository:
         rows.sort(key=lambda r: (r.get("parent_name") is not None, r["item_number"] is None, r["item_number"] or "", r["id"]))
 
         def counted(row: dict[str, Any]) -> dict[str, Any]:
-            parts = [c["id"] for c in self.catalog.values() if c.get("parent_key") == row["source_key"]]
+            parts = [c["id"] for c in self.catalog.values()
+                     if c.get("parent_key") == row["source_key"] and (c.get("listed", 1) or c["id"] in owned)]
             return {**self._catalog_with_photos(row), "owned_count": owned.get(row["id"], 0),
                     "part_count": len(parts), "parts_owned": sum(1 for p in parts if p in owned)}
         return [counted(r) for r in rows[offset:offset + limit]], len(rows)

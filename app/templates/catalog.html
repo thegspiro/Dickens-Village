@@ -45,7 +45,7 @@
         <td class="thumb-cell">{% if r.photo_id %}<img class="thumb" src="{{ url_for('main.catalog_photo_thumb', photo_id=r.photo_id) }}" alt="" loading="lazy">{% else %}<a class="thumb-missing" href="{{ url_for('main.catalog_entry', catalog_id=r.id) }}#photos" aria-label="Add photos of {{ r.name }}">+</a>{% endif %}</td>
         <td class="primary"><a href="{{ url_for('main.catalog_entry', catalog_id=r.id) }}">{{ r.name }}</a>{% if r.parent_name %} <span class="muted">(part of “{{ r.parent_name }}”)</span>{% endif %}
           {% if r.owned_count %}<span class="badge">You own {{ r.owned_count }}</span>{% endif %}
-          {% if r.part_count and r.parts_owned %}<span class="badge">You own {{ r.parts_owned }} of {{ r.part_count }} pieces</span>{% endif %}</td>
+          {% if r.part_count and r.parts_owned %}<span class="badge">You own {{ r.parts_owned }} of {{ r.part_count }} {{ 'piece' if r.part_count == 1 else 'pieces' }}</span>{% endif %}</td>
         <td data-label="Item #">{{ r.item_number or '—' }}</td>
         <td data-label="List">{{ r.list_name|catalog_list }}</td>
         <td data-label="Years">{{ r.year_issued or '?' }}–{{ 'Current' if r.is_current else (r.year_retired or '?') }}</td>

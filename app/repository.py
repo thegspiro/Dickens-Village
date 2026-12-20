@@ -843,18 +843,22 @@ class MySQLRepository:
             params += [*counted_params, *owns_params]
         where_sql = " AND ".join(where)
         total = self._one(f"SELECT COUNT(*) AS n FROM catalog_items c WHERE {where_sql}", params)
+        in_village = " AND i.village = %s" if village else ""
+        # A set's pieces: those still on the lists, and any (say one a correction took off
+        # the lists) that a piece of the village is linked to, so parts_owned <= part_count.
+        part_count = ("(SELECT COUNT(*) FROM catalog_items x WHERE x.parent_key = c.source_key AND (x.listed = 1 "
+                      f"OR EXISTS (SELECT 1 FROM items i WHERE i.catalog_id = x.id{in_village})))")
         parts_owned = ("(SELECT COUNT(DISTINCT x.id) FROM catalog_items x JOIN items i ON i.catalog_id = x.id "
-                       "WHERE x.parent_key = c.source_key" + (" AND i.village = %s)" if village else ")"))
+                       f"WHERE x.parent_key = c.source_key{in_village})")
         rows = self._all(
             f"SELECT {_CATALOG_FIELDS}, "
             f"(SELECT COUNT(*) FROM items i WHERE {owner_sql}) AS owned_count, "
-            "(SELECT COUNT(*) FROM catalog_items x WHERE x.parent_key = c.source_key) AS part_count, "
-            f"{parts_owned} AS parts_owned "
+            f"{part_count} AS part_count, {parts_owned} AS parts_owned "
             "FROM catalog_items c LEFT JOIN catalog_items p ON p.source_key = c.parent_key "
             f"WHERE {where_sql} "
             f"ORDER BY {order}c.parent_key IS NOT NULL, c.item_number IS NULL, c.item_number, c.source_key "
             "LIMIT %s OFFSET %s",
-            [*owner_params, *owner_params, *params, *order_params, limit, offset],
+            [*owner_params, *owner_params, *owner_params, *params, *order_params, limit, offset],
         )
         self._end_read()
         return rows, int(total["n"]) if total else 0
