@@ -86,7 +86,9 @@ interrupted() {
 }
 
 # A folder in .git marks a running update. A lock whose process is gone (the
-# server rebooted mid-update) is cleared; one without a pid is left alone.
+# server rebooted mid-update) is cleared; one without a pid is left alone. Only
+# the run that creates the .takeover folder may clear a stale lock, so two runs
+# that both find it can't both go ahead.
 take_lock() {
   if mkdir -- "$lock" 2>/dev/null; then
     echo "$$" > "$lock/pid"
@@ -99,10 +101,21 @@ take_lock() {
   if kill -0 "$pid" 2>/dev/null; then
     fail "Another update (process $pid) is running. If process $pid is not an update, remove $lock."
   fi
+  takeover="$lock.takeover"
+  mkdir -- "$takeover" 2>/dev/null \
+    || fail "Another update is starting (it is clearing a stale lock). If no update is running, remove $takeover."
+  if [ "$(cat -- "$lock/pid" 2>/dev/null || true)" != "$pid" ]; then
+    rmdir -- "$takeover"
+    fail "Another update started just now."
+  fi
   log "Clearing the lock left by an update that stopped (process $pid)."
   rm -rf -- "$lock"
-  mkdir -- "$lock" 2>/dev/null || fail "Another update started just now."
+  if ! mkdir -- "$lock" 2>/dev/null; then
+    rmdir -- "$takeover"
+    fail "Another update started just now."
+  fi
   echo "$$" > "$lock/pid"
+  rmdir -- "$takeover"
 }
 
 github_repo() {
@@ -152,17 +165,31 @@ backup() {
   backup_path=$(sed -n 's/^Backup written to //p' "$lock/backup.log" | tail -n 1)
 }
 
-# Wait up to $health_timeout seconds for /healthz to answer inside the app container.
+# Seconds since 1970, or nothing where date(1) can't say (+%s is not POSIX).
+epoch() {
+  s=$(date +%s 2>/dev/null) || s=''
+  case "$s" in ''|*[!0-9]*) s='' ;; esac
+  printf '%s' "$s"
+}
+
+# Wait up to $health_timeout seconds for /healthz to answer inside the app
+# container. The time a slow probe takes counts too; without a clock, only the
+# pauses between probes are counted.
 wait_healthy() {
+  started=$(epoch)
   waited=0
   while :; do
     # shellcheck disable=SC2086
     if $COMPOSE exec -T app python -c "$HEALTH_PY" >/dev/null 2>&1 </dev/null; then
       return 0
     fi
+    if [ -n "$started" ]; then
+      now_s=$(epoch)
+      [ -z "$now_s" ] || waited=$((now_s - started))
+    fi
     [ "$waited" -lt "$health_timeout" ] || return 1
     sleep 2
-    waited=$((waited + 2))
+    [ -n "$started" ] || waited=$((waited + 2))
   done
 }
 

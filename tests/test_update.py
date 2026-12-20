@@ -70,7 +70,10 @@ case "$service" in
             probes=$(( $(cat "$state/probes" 2>/dev/null || echo 0) + 1 ))
             echo "$probes" > "$state/probes"
             if [ "$probes" -le "${FAKE_HEALTHY_AFTER:-0}" ]; then exit 1; fi
-            if in_list "$(cat "$state/running")" "${FAKE_UNHEALTHY:-}"; then exit 1; fi ;;
+            if in_list "$(cat "$state/running")" "${FAKE_UNHEALTHY:-}"; then
+              sleep "${FAKE_PROBE_DELAY:-0}"  # a /healthz that hangs until its timeout
+              exit 1
+            fi ;;
           *) exec python3 "$@" ;;
         esac ;;
       *) echo "unexpected: $*" >&2; exit 64 ;;
@@ -474,6 +477,21 @@ def test_lock_held_by_a_running_update(install):
     assert lock.exists()  # not ours to remove
 
 
+def test_stale_lock_being_taken_over_by_another_run_is_left_alone(install):
+    finished = subprocess.Popen(["true"])
+    finished.wait()
+    lock = lock_dir(install)
+    lock.mkdir()
+    (lock / "pid").write_text(f"{finished.pid}\n")
+    takeover = install.clone / ".git" / "dickens-update.lock.takeover"
+    takeover.mkdir()
+    result = install.run()
+    assert result.returncode == 1
+    assert "Another update is starting" in result.stderr
+    assert str(takeover) in result.stderr
+    assert lock.exists() and takeover.exists()
+
+
 def test_lock_without_a_pid_is_left_alone(install):
     lock = lock_dir(install)
     lock.mkdir()
@@ -493,6 +511,7 @@ def test_stale_lock_is_cleared(install):
     assert result.returncode == 0, output(result)
     assert "Already up to date" in result.stdout
     assert not lock.exists()
+    assert not (install.clone / ".git" / "dickens-update.lock.takeover").exists()
 
 
 def test_lock_is_released_after_a_failure(install):
@@ -609,6 +628,37 @@ def test_waits_for_the_app_to_come_up(install):
     assert result.returncode == 0, output(result)
     assert install.running() == new
     assert sum("healthz" in call for call in install.compose_calls()) == 2
+
+
+def test_slow_failing_probes_count_toward_the_timeout(install):
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_UNHEALTHY=new, FAKE_PROBE_DELAY="3",
+                         UPDATE_HEALTH_TIMEOUT="2")
+    assert result.returncode == 1
+    calls = install.compose_calls()
+    first_up = first(calls, "up -d")
+    rebuild = next(i for i, c in enumerate(calls) if i > first_up and c.startswith("build"))
+    probes_of_new = sum("healthz" in c for c in calls[first_up:rebuild])
+    assert probes_of_new == 1  # one 3 s probe already used up the 2 s budget
+
+
+def test_health_wait_without_a_clock_counts_the_pauses(install):
+    real_date = shutil.which("date")
+    fake = install.bin / "date"
+    fake.write_text(f"""#!/bin/sh
+# A date(1) without +%s, which POSIX doesn't require.
+case "$1" in +%s) echo "date: invalid format" >&2; exit 1 ;; esac
+exec {real_date} "$@"
+""")
+    fake.chmod(0o755)
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_UNHEALTHY=new, UPDATE_HEALTH_TIMEOUT="2")
+    assert result.returncode == 1
+    assert "Rolled back to" in result.stderr
+    calls = install.compose_calls()
+    first_up = first(calls, "up -d")
+    rebuild = next(i for i, c in enumerate(calls) if i > first_up and c.startswith("build"))
+    assert sum("healthz" in c for c in calls[first_up:rebuild]) == 2  # probe, 2 s pause, probe
 
 
 @pytest.mark.parametrize("failure", ["FAKE_UNHEALTHY", "FAKE_UP_FAIL"])
