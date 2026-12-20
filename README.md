@@ -89,6 +89,52 @@ If you expose the app beyond your home network, put it behind a reverse proxy wi
 
 The same image runs on ECS or EC2. It needs MySQL 8.0.19 or newer (the catalog import uses the `INSERT … AS new` syntax). Point `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` at an RDS MySQL 8 instance, and mount persistent storage (e.g. EFS) at `/data/uploads`. Photos are stored on disk only. S3 storage is not implemented.
 
+## Updating
+
+By hand, from the folder with `docker-compose.yml`:
+```sh
+scripts/backup.sh /path/to/backups
+git pull --ff-only
+docker compose up -d --build
+```
+Pending migrations run when the app starts.
+
+### Automatic updates at night
+
+`scripts/update.sh` moves a git clone to the newest commit on `main`, but only after every GitHub check on that commit has passed: the Python, browser and JavaScript tests and the Docker build. Run it every night, for example at 3 AM:
+
+- **Unraid:** in the User Scripts plugin, add a script with this line and set its schedule to Custom, `0 3 * * *`:
+  ```sh
+  KEEP=14 /mnt/user/appdata/dickens-village/scripts/update.sh /mnt/user/backups/dickens-village
+  ```
+- **Other Linux hosts:** add a cron line (`crontab -e`) for a user that can run `docker compose`:
+  ```
+  0 3 * * * KEEP=14 /path/to/dickens-village/scripts/update.sh /path/to/backups >> /path/to/dickens-update.log 2>&1
+  ```
+
+Each run:
+1. does nothing if `main` on GitHub has no new commits. It also waits if the newest commit's checks are still running, failed or haven't started, and tries again on the next run.
+2. refuses to update, and says why, in any of these cases:
+   - the clone is not on `main`
+   - a tracked file was edited by hand (your `.env` isn't tracked, so it doesn't count)
+   - the clone has commits that aren't on GitHub
+3. backs up with `scripts/backup.sh` into the folder you give it (default: `backups/` in the clone). If the backup fails, nothing is changed.
+4. pulls the new commit, rebuilds the image and restarts the app. If the build fails, it puts the old code back, and the running app is never touched.
+5. waits up to 5 minutes for the app's `/healthz` to answer. If it doesn't, the script rebuilds and restarts the previous version, and the next run tries the new one again.
+
+A rollback doesn't undo changes the new version made to the database. To go all the way back, restore the backup named in the log (see [Backups](#backups)). Every log line starts with the date and time. The script exits with 1 when something needs your attention, and with 0 otherwise.
+
+The host needs `git`, `curl` and Docker Compose. GitHub is asked about the checks without a token, so the clone must come from a public repository. Settings are environment variables:
+- `UPDATE_BRANCH`: the branch to follow (default `main`)
+- `UPDATE_GITHUB_REPO`: `owner/name` (default: read from the `origin` remote)
+- `UPDATE_HEALTH_TIMEOUT`: seconds to wait for the app (default 300)
+- `KEEP`: passed on to `backup.sh`
+- `DOCKER_COMPOSE`: the compose command
+
+If you also run `backup.sh` from cron, give it a different time.
+
+Each update leaves the previous image behind, untagged. `docker image prune` removes it, along with every other untagged image on the host.
+
 ## Exporting your collection
 
 The **Summary** page has download links for:
