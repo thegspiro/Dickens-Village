@@ -1,0 +1,453 @@
+"""scripts/update.sh, run in a real git clone against stand-ins for Docker and GitHub.
+
+Each test builds a bare "GitHub" repository and an install cloned from it that
+holds the real scripts/update.sh and scripts/backup.sh. A stand-in for
+`docker compose` records its arguments and plays the containers: it remembers
+which commit the image was built from and which one the app container runs,
+and can be told to fail the build or the health check for given commits. A
+stand-in for `curl`, first on PATH, answers GitHub's check-runs request from a
+file. Every test runs under each POSIX shell available (dash, bash --posix, sh).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO_ROOT / "scripts"
+GITHUB_URL = "https://github.com/thegspiro/dickens-village.git"
+PASSED = [("Python tests", "completed", "success"), ("Browser tests", "completed", "success"),
+          ("JavaScript tests", "completed", "success"), ("Docker image builds", "completed", "success")]
+
+FAKE_COMPOSE = r"""#!/bin/sh
+# Stand-in for `docker compose`: records its arguments (one line per call) and
+# plays the containers.
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> "$FAKE_LOG"
+state="$FAKE_STATE"
+in_list() { for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }
+case "$1" in
+  build)
+    sha=$(git rev-parse HEAD) || exit 70
+    if in_list "$sha" "${FAKE_BUILD_FAIL:-}"; then echo "fake build failed" >&2; exit 1; fi
+    printf '%s\n' "$sha" > "$state/built"
+    exit 0 ;;
+  up)
+    [ "$2" = -d ] || { echo "unexpected: $*" >&2; exit 64; }
+    cp "$state/built" "$state/running"
+    exit 0 ;;
+  exec) ;;
+  *) echo "unexpected: $*" >&2; exit 64 ;;
+esac
+[ "$2" = -T ] || { echo "unexpected: $*" >&2; exit 64; }
+service=$3
+shift 3
+case "$service" in
+  db)
+    if [ -n "${FAKE_DB_FAIL:-}" ]; then echo "-- partial"; exit 2; fi
+    echo "CREATE TABLE items (id INT);"
+    echo "-- Dump completed on 2026-12-20 03:00:00" ;;
+  app)
+    case "$1" in
+      tar) (cd "$FAKE_UPLOADS" && tar -cf - .) ;;
+      python)
+        shift
+        case "$*" in
+          *healthz*)
+            if in_list "$(cat "$state/running")" "${FAKE_UNHEALTHY:-}"; then exit 1; fi ;;
+          *) exec python3 "$@" ;;
+        esac ;;
+      *) echo "unexpected: $*" >&2; exit 64 ;;
+    esac ;;
+  *) echo "unknown service $service" >&2; exit 64 ;;
+esac
+"""
+
+FAKE_CURL = r"""#!/bin/sh
+# Stand-in for curl: records its arguments and answers from $FAKE_CHECKS.
+printf '%s\n' "$*" >> "$FAKE_CURL_LOG"
+if [ -n "${FAKE_CURL_FAIL:-}" ]; then echo "curl: (6) Could not resolve host: api.github.com" >&2; exit 6; fi
+out=-
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out=$2; shift 2 ;; *) shift ;; esac
+done
+if [ "$out" = - ]; then cat "$FAKE_CHECKS"; else cat "$FAKE_CHECKS" > "$out"; fi
+"""
+
+SHELLS = [s for s in (["dash"], ["bash", "--posix"], ["sh"]) if shutil.which(s[0])]
+pytestmark = pytest.mark.skipif(not SHELLS or not shutil.which("git"), reason="needs a POSIX sh and git")
+
+
+def git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    return env
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+                          env=git_env()).stdout.strip()
+
+
+class Install:
+    """A GitHub stand-in, an install cloned from it, and the fakes the script talks to."""
+
+    def __init__(self, tmp: Path, shell: list[str]) -> None:
+        self.tmp = tmp
+        self.shell = shell
+        self.upstream = tmp / "upstream.git"
+        self.seed = tmp / "seed"
+        self.clone = tmp / "clone"
+        self.bin = tmp / "bin"
+        self.state = tmp / "state"
+        self.uploads = tmp / "uploads"
+        self.checks = tmp / "checks.json"
+        self.compose_log = tmp / "compose.log"
+        self.curl_log = tmp / "curl.log"
+        for d in (self.bin, self.state, self.uploads):
+            d.mkdir()
+        (self.uploads / ("a" * 32 + ".jpg")).write_bytes(b"\xff\xd8photo")
+        fake = tmp / "fake-compose.sh"
+        fake.write_text(FAKE_COMPOSE)
+        self.compose = f"sh {fake}"
+        curl = self.bin / "curl"
+        curl.write_text(FAKE_CURL)
+        curl.chmod(0o755)
+        self.set_checks(PASSED)
+
+        git(tmp, "init", "-q", "--bare", "-b", "main", str(self.upstream))
+        git(tmp, "init", "-q", "-b", "main", str(self.seed))
+        (self.seed / "scripts").mkdir()
+        for name in ("update.sh", "backup.sh"):
+            shutil.copy2(SCRIPTS / name, self.seed / "scripts" / name)
+        shutil.copy2(REPO_ROOT / ".gitignore", self.seed / ".gitignore")
+        (self.seed / "docker-compose.yml").write_text("services: {}\n")
+        (self.seed / "README.md").write_text("first\n")
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", "First version")
+        git(self.seed, "push", "-q", str(self.upstream), "main")
+        git(tmp, "clone", "-q", str(self.upstream), str(self.clone))
+        # The install's origin is GitHub; git is told to fetch it from the stand-in.
+        git(self.clone, "remote", "set-url", "origin", GITHUB_URL)
+        git(self.clone, "config", f"url.{self.upstream}.insteadOf", GITHUB_URL)
+        (self.clone / ".env").write_text("APP_PORT=8000\n")  # untracked, as in a real install
+        for name in ("built", "running"):
+            (self.state / name).write_text(self.head() + "\n")
+
+    def publish(self, path: str = "README.md", text: str = "second\n", message: str = "Second version") -> str:
+        """Push a new commit to the GitHub stand-in and return its sha."""
+        target = self.seed / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", message)
+        git(self.seed, "push", "-q", str(self.upstream), "main")
+        return git(self.seed, "rev-parse", "HEAD")
+
+    def set_checks(self, runs: list[tuple[str, str, str | None]]) -> None:
+        self.checks.write_text(json.dumps({
+            "total_count": len(runs),
+            "check_runs": [{"name": n, "status": s, "conclusion": c} for n, s, c in runs],
+        }))
+
+    def head(self) -> str:
+        return git(self.clone, "rev-parse", "HEAD")
+
+    def running(self) -> str:
+        return (self.state / "running").read_text().strip()
+
+    def compose_calls(self) -> list[str]:
+        return self.compose_log.read_text().splitlines() if self.compose_log.exists() else []
+
+    def curl_calls(self) -> list[str]:
+        return self.curl_log.read_text().splitlines() if self.curl_log.exists() else []
+
+    def run(self, *args: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
+        full = {k: v for k, v in git_env().items()
+                if k not in ("KEEP", "DOCKER_COMPOSE") and not k.startswith("UPDATE_")}
+        full.update({
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "DOCKER_COMPOSE": self.compose,
+            "FAKE_LOG": str(self.compose_log), "FAKE_STATE": str(self.state),
+            "FAKE_UPLOADS": str(self.uploads), "FAKE_CHECKS": str(self.checks),
+            "FAKE_CURL_LOG": str(self.curl_log),
+            **env,
+        })
+        return subprocess.run([*self.shell, str(self.clone / "scripts" / "update.sh"), *args],
+                              cwd=cwd or self.tmp, env=full, capture_output=True, text=True, timeout=120)
+
+
+@pytest.fixture(params=SHELLS, ids=lambda s: s[0])
+def install(request, tmp_path) -> Install:
+    return Install(tmp_path, request.param)
+
+
+def output(result: subprocess.CompletedProcess[str]) -> str:
+    return result.stdout + result.stderr
+
+
+def deployed(install: Install) -> bool:
+    return any(call.split()[0] in ("build", "up") for call in install.compose_calls())
+
+
+# -- nothing to do, or not safe to update -----------------------------------------
+
+
+def test_up_to_date_does_nothing(install):
+    result = install.run(str(install.tmp / "backups"))
+    assert result.returncode == 0, output(result)
+    assert "Already up to date" in result.stdout
+    assert not install.curl_calls()
+    assert not deployed(install)
+    assert not (install.tmp / "backups").exists()
+
+
+def test_every_line_is_timestamped(install):
+    result = install.run()
+    lines = result.stdout.splitlines()
+    assert lines
+    for line in lines:
+        date, time, _ = line.split(" ", 2)
+        assert len(date) == 10 and date[4] == date[7] == "-", line
+        assert len(time) == 8 and time[2] == time[5] == ":", line
+
+
+def test_refuses_local_changes(install):
+    install.publish()
+    (install.clone / "README.md").write_text("edited by hand\n")
+    old = install.head()
+    result = install.run()
+    assert result.returncode == 1
+    assert "local changes" in result.stderr
+    assert install.head() == old
+    assert not install.curl_calls()
+    assert not deployed(install)
+
+
+def test_refuses_staged_changes(install):
+    install.publish()
+    (install.clone / "notes.txt").write_text("new file\n")
+    git(install.clone, "add", "notes.txt")
+    result = install.run()
+    assert result.returncode == 1
+    assert "local changes" in result.stderr
+
+
+def test_untracked_files_do_not_block(install):
+    (install.clone / "notes.txt").write_text("mine\n")
+    result = install.run()
+    assert result.returncode == 0, output(result)
+    assert "Already up to date" in result.stdout
+
+
+def test_refuses_other_branch(install):
+    install.publish()
+    git(install.clone, "checkout", "-q", "-b", "experiment")
+    result = install.run()
+    assert result.returncode == 1
+    assert "experiment" in result.stderr
+    assert not install.curl_calls()
+
+
+def test_refuses_commits_not_on_github(install):
+    install.publish()
+    (install.clone / "mine.txt").write_text("local\n")
+    git(install.clone, "add", "mine.txt")
+    git(install.clone, "commit", "-qm", "Local change")
+    old = install.head()
+    result = install.run()
+    assert result.returncode == 1
+    assert "not on GitHub" in result.stderr
+    assert install.head() == old
+    assert not install.curl_calls()
+
+
+@pytest.mark.parametrize("env, message", [
+    ({"UPDATE_BRANCH": "-x"}, "UPDATE_BRANCH"),
+    ({"UPDATE_BRANCH": "a b"}, "UPDATE_BRANCH"),
+    ({"UPDATE_HEALTH_TIMEOUT": "abc"}, "UPDATE_HEALTH_TIMEOUT"),
+    ({"UPDATE_HEALTH_TIMEOUT": ""}, "UPDATE_HEALTH_TIMEOUT"),
+    ({"UPDATE_GITHUB_REPO": "a/b/c"}, "owner/name"),
+    ({"UPDATE_GITHUB_REPO": "../x"}, "owner/name"),
+    ({"UPDATE_GITHUB_REPO": "a b/c"}, "owner/name"),
+], ids=["branch-option", "branch-space", "timeout-word", "timeout-empty", "repo-slashes", "repo-dots", "repo-space"])
+def test_rejects_bad_settings(install, env, message):
+    install.publish()
+    old = install.head()
+    result = install.run(**env)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert install.head() == old
+    assert not install.curl_calls()
+
+
+def test_rejects_extra_arguments(install):
+    result = install.run("one", "two")
+    assert result.returncode == 1
+    assert "usage" in result.stderr.lower()
+
+
+def test_needs_a_github_repo(install):
+    install.publish()
+    git(install.clone, "remote", "set-url", "origin", "https://user:secret@git.example.invalid/x.git")
+    result = install.run()
+    assert result.returncode == 1
+    assert "UPDATE_GITHUB_REPO" in result.stderr
+    assert "secret" not in output(result)  # the remote URL may hold a password
+
+
+# -- asking GitHub ----------------------------------------------------------------
+
+
+def test_asks_github_about_the_new_commit(install):
+    new = install.publish()
+    install.run(str(install.tmp / "backups"))
+    (call,) = install.curl_calls()
+    assert f"https://api.github.com/repos/thegspiro/dickens-village/commits/{new}/check-runs?per_page=100" in call
+    assert "dickens-village-update" in call
+    assert "Accept: application/vnd.github+json" in call
+
+
+@pytest.mark.parametrize("url", ["git@github.com:someone/fork.git", "ssh://git@github.com/someone/fork",
+                                 "https://github.com/someone/fork/"])
+def test_reads_the_repo_from_other_github_urls(install, url):
+    new = install.publish()
+    git(install.clone, "config", f"url.{install.upstream}.insteadOf", url)
+    git(install.clone, "remote", "set-url", "origin", url)
+    install.run(str(install.tmp / "backups"))
+    (call,) = install.curl_calls()
+    assert f"/repos/someone/fork/commits/{new}/check-runs" in call
+
+
+def test_github_repo_can_be_set(install):
+    new = install.publish()
+    install.run(str(install.tmp / "backups"), UPDATE_GITHUB_REPO="someone/fork")
+    (call,) = install.curl_calls()
+    assert f"/repos/someone/fork/commits/{new}/check-runs" in call
+
+
+@pytest.mark.parametrize("runs, message", [
+    ([("Python tests", "in_progress", None), *PASSED[1:]], "still running"),
+    ([("Python tests", "queued", None)], "still running"),
+    ([("Python tests", "completed", "failure"), *PASSED[1:]], "failed"),
+    ([("Python tests", "completed", "cancelled")], "failed"),
+    ([("Python tests", "completed", "timed_out")], "failed"),
+    ([("Python tests", "completed", "failure"), ("Browser tests", "in_progress", None)], "failed"),
+    ([], "no checks"),
+], ids=["in-progress", "queued", "failure", "cancelled", "timed-out", "failure-and-running", "none"])
+def test_waits_until_every_check_passed(install, runs, message):
+    install.publish()
+    install.set_checks(runs)
+    old = install.head()
+    result = install.run(str(install.tmp / "backups"))
+    assert result.returncode == 0, output(result)
+    assert message in result.stdout
+    assert "Not updating" in result.stdout
+    assert install.head() == old
+    assert not deployed(install)
+    assert not (install.tmp / "backups").exists()
+
+
+def test_names_the_checks_it_waits_for(install):
+    install.publish()
+    install.set_checks([("Python tests", "completed", "failure"), *PASSED[1:]])
+    result = install.run()
+    assert "Python tests" in result.stdout
+    assert "Browser tests" not in result.stdout
+
+
+def test_more_checks_than_one_page_is_not_a_pass(install):
+    install.publish()
+    install.checks.write_text(json.dumps({"total_count": 101, "check_runs": [
+        {"name": f"check {i}", "status": "completed", "conclusion": "success"} for i in range(100)]}))
+    old = install.head()
+    result = install.run()
+    assert result.returncode == 0, output(result)
+    assert "Not updating" in result.stdout
+    assert install.head() == old
+
+
+@pytest.mark.parametrize("conclusion", ["skipped", "neutral"])
+def test_skipped_and_neutral_checks_count_as_passed(install, conclusion):
+    install.publish()
+    install.set_checks([*PASSED, ("Optional", "completed", conclusion)])
+    result = install.run(str(install.tmp / "backups"))
+    assert "All 5 checks passed" in result.stdout, output(result)
+
+
+def test_github_unreachable_changes_nothing(install):
+    install.publish()
+    old = install.head()
+    result = install.run(str(install.tmp / "backups"), FAKE_CURL_FAIL="1")
+    assert result.returncode == 1
+    assert "Could not ask GitHub" in result.stderr
+    assert install.head() == old
+    assert not deployed(install)
+    assert not (install.tmp / "backups").exists()
+
+
+@pytest.mark.parametrize("body", ["<html>rate limited</html>", "[]", '{"message": "Not Found"}'],
+                         ids=["html", "list", "no-check-runs"])
+def test_unreadable_github_answer_changes_nothing(install, body):
+    install.publish()
+    install.checks.write_text(body)
+    old = install.head()
+    result = install.run(str(install.tmp / "backups"))
+    assert result.returncode == 1
+    assert "Could not read GitHub's answer" in result.stderr
+    assert install.head() == old
+    assert not deployed(install)
+
+
+# -- one update at a time ---------------------------------------------------------
+
+
+def lock_dir(install: Install) -> Path:
+    return install.clone / ".git" / "dickens-update.lock"
+
+
+def test_lock_held_by_a_running_update(install):
+    install.publish()
+    lock = lock_dir(install)
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n")  # this test process is alive
+    old = install.head()
+    result = install.run()
+    assert result.returncode == 1
+    assert "Another update" in result.stderr
+    assert install.head() == old
+    assert lock.exists()  # not ours to remove
+
+
+def test_lock_without_a_pid_is_left_alone(install):
+    lock = lock_dir(install)
+    lock.mkdir()
+    result = install.run()
+    assert result.returncode == 1
+    assert str(lock) in result.stderr
+    assert lock.exists()
+
+
+def test_stale_lock_is_cleared(install):
+    finished = subprocess.Popen(["true"])
+    finished.wait()
+    lock = lock_dir(install)
+    lock.mkdir()
+    (lock / "pid").write_text(f"{finished.pid}\n")
+    result = install.run()
+    assert result.returncode == 0, output(result)
+    assert "Already up to date" in result.stdout
+    assert not lock.exists()
+
+
+def test_lock_is_released_after_a_failure(install):
+    install.publish()
+    install.run(FAKE_CURL_FAIL="1")
+    assert not lock_dir(install).exists()
