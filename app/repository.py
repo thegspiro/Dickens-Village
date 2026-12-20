@@ -739,11 +739,15 @@ class MySQLRepository:
 
     @staticmethod
     def _owns_entry_or_part(village: str | None) -> tuple[str, list[Any]]:
-        """EXISTS fragment: a piece (of the village, with village) is linked to
-        catalog entry c or to one of its parts, so a set you own any of is owned."""
-        sql = ("EXISTS (SELECT 1 FROM items i JOIN catalog_items x ON x.id = i.catalog_id "
-               "WHERE (x.id = c.id OR x.parent_key = c.source_key)" + (" AND i.village = %s)" if village else ")"))
-        return sql, [village] if village else []
+        """Condition: a piece (of the village, with village) is linked to catalog
+        entry c or to one of its parts, so a set you own any of is owned. Two
+        EXISTS rather than one with an OR, so each can use its index (items by
+        catalog_id, catalog_items by parent_key)."""
+        in_village = " AND i.village = %s" if village else ""
+        sql = (f"(EXISTS (SELECT 1 FROM items i WHERE i.catalog_id = c.id{in_village}) "
+               "OR EXISTS (SELECT 1 FROM catalog_items x JOIN items i ON i.catalog_id = x.id "
+               f"WHERE x.parent_key = c.source_key{in_village}))")
+        return sql, [village, village] if village else []
 
     def catalog_progress(self, village: str) -> dict[str, int]:
         """How much of the village's lighted list you own, for the Summary page:
