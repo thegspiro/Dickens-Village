@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -183,7 +184,8 @@ class Install:
     def curl_calls(self) -> list[str]:
         return self.curl_log.read_text().splitlines() if self.curl_log.exists() else []
 
-    def run(self, *args: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
+    def run(self, *args: str, cwd: Path | None = None, timeout: float = 120,
+            **env: str) -> subprocess.CompletedProcess[str]:
         full = {k: v for k, v in git_env().items()
                 if k not in ("KEEP", "DOCKER_COMPOSE") and not k.startswith("UPDATE_")}
         full.update({
@@ -196,7 +198,7 @@ class Install:
             **env,
         })
         return subprocess.run([*self.shell, str(self.clone / "scripts" / "update.sh"), *args],
-                              cwd=cwd or self.tmp, env=full, capture_output=True, text=True, timeout=120)
+                              cwd=cwd or self.tmp, env=full, capture_output=True, text=True, timeout=timeout)
 
 
 @pytest.fixture(params=SHELLS, ids=lambda s: s[0])
@@ -642,23 +644,88 @@ def test_slow_failing_probes_count_toward_the_timeout(install):
     assert probes_of_new == 1  # one 3 s probe already used up the 2 s budget
 
 
+def fake_tool(install: Install, name: str, body: str) -> None:
+    """Put a stand-in for `name` first on PATH; it runs the real one for anything it doesn't handle."""
+    real = shutil.which(name)
+    tool = install.bin / name
+    tool.write_text(f"#!/bin/sh\n{body}\nexec {real} \"$@\"\n")
+    tool.chmod(0o755)
+
+
+def hide_uptime(install: Install) -> None:
+    # As on a host without Linux's /proc/uptime.
+    fake_tool(install, "cat", 'case "$1" in /proc/uptime) exit 1 ;; esac')
+
+
+def wall_clock_jumps(install: Install, step: int) -> None:
+    # date +%s moves `step` seconds on every call, as if the clock were being corrected.
+    counter = install.tmp / "date-calls"
+    fake_tool(install, "date", f"""case "$1" in
+  +%s)
+    n=$(( $(cat {counter} 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > {counter}
+    echo $(( {int(time.time())} + {step} * n ))
+    exit 0 ;;
+esac""")
+
+
+def no_wall_clock(install: Install) -> None:
+    # A date(1) without +%s, which POSIX doesn't require.
+    fake_tool(install, "date", 'case "$1" in +%s) echo "date: invalid format" >&2; exit 1 ;; esac')
+
+
+def probes_of_new(install: Install) -> int:
+    calls = install.compose_calls()
+    first_up = first(calls, "up -d")
+    rebuild = next((i for i, c in enumerate(calls) if i > first_up and c.startswith("build")), len(calls))
+    return sum("healthz" in c for c in calls[first_up:rebuild])
+
+
+def test_wall_clock_jumping_forward_does_not_cut_the_wait_short(install):
+    wall_clock_jumps(install, 3600)
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_HEALTHY_AFTER="1", UPDATE_HEALTH_TIMEOUT="10")
+    assert result.returncode == 0, output(result)
+    assert install.running() == new
+    assert probes_of_new(install) == 2
+
+
+def test_wall_clock_jumping_back_does_not_stretch_the_wait(install):
+    wall_clock_jumps(install, -3600)
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_UNHEALTHY=new, UPDATE_HEALTH_TIMEOUT="2", timeout=30)
+    assert result.returncode == 1
+    assert "Rolled back to" in result.stderr
+    assert probes_of_new(install) == 2  # probe, 2 s pause, probe
+
+
+def test_without_uptime_slow_probes_count_on_the_wall_clock(install):
+    hide_uptime(install)
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_UNHEALTHY=new, FAKE_PROBE_DELAY="3",
+                         UPDATE_HEALTH_TIMEOUT="2")
+    assert result.returncode == 1
+    assert probes_of_new(install) == 1  # one 3 s probe already used up the 2 s budget
+
+
+def test_without_uptime_a_wall_clock_jumping_back_still_ends_the_wait(install):
+    hide_uptime(install)
+    wall_clock_jumps(install, -3600)
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_UNHEALTHY=new, UPDATE_HEALTH_TIMEOUT="2", timeout=30)
+    assert result.returncode == 1
+    assert "Rolled back to" in result.stderr
+    assert probes_of_new(install) == 2  # the counted pauses end it
+
+
 def test_health_wait_without_a_clock_counts_the_pauses(install):
-    real_date = shutil.which("date")
-    fake = install.bin / "date"
-    fake.write_text(f"""#!/bin/sh
-# A date(1) without +%s, which POSIX doesn't require.
-case "$1" in +%s) echo "date: invalid format" >&2; exit 1 ;; esac
-exec {real_date} "$@"
-""")
-    fake.chmod(0o755)
+    hide_uptime(install)
+    no_wall_clock(install)
     new = install.publish()
     result = install.run(str(install.tmp / "backups"), FAKE_UNHEALTHY=new, UPDATE_HEALTH_TIMEOUT="2")
     assert result.returncode == 1
     assert "Rolled back to" in result.stderr
-    calls = install.compose_calls()
-    first_up = first(calls, "up -d")
-    rebuild = next(i for i, c in enumerate(calls) if i > first_up and c.startswith("build"))
-    assert sum("healthz" in c for c in calls[first_up:rebuild]) == 2  # probe, 2 s pause, probe
+    assert probes_of_new(install) == 2  # probe, 2 s pause, probe
 
 
 @pytest.mark.parametrize("failure", ["FAKE_UNHEALTHY", "FAKE_UP_FAIL"])

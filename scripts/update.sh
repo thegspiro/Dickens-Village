@@ -165,31 +165,42 @@ backup() {
   backup_path=$(sed -n 's/^Backup written to //p' "$lock/backup.log" | tail -n 1)
 }
 
-# Seconds since 1970, or nothing where date(1) can't say (+%s is not POSIX).
-epoch() {
-  s=$(date +%s 2>/dev/null) || s=''
-  case "$s" in ''|*[!0-9]*) s='' ;; esac
-  printf '%s' "$s"
+# Whole seconds on clock $1: "uptime" is Linux's /proc/uptime, which time
+# corrections don't move; "epoch" is date +%s (not POSIX). Prints nothing if
+# that clock can't be read.
+read_clock() {
+  case "$1" in
+    uptime) t=$(cat /proc/uptime 2>/dev/null) || t=''; t=${t%%[. ]*} ;;
+    epoch) t=$(date +%s 2>/dev/null) || t='' ;;
+    *) t='' ;;
+  esac
+  case "$t" in ''|*[!0-9]*) t='' ;; esac
+  printf '%s' "$t"
 }
 
 # Wait up to $health_timeout seconds for /healthz to answer inside the app
-# container. The time a slow probe takes counts too; without a clock, only the
-# pauses between probes are counted.
+# container. Time spent in slow probes counts. One clock is used for the whole
+# wait, uptime if there is one; the wait is also never shorter than the pauses
+# between probes, so a wall clock set back can't make it endless.
 wait_healthy() {
-  started=$(epoch)
-  waited=0
+  clock=uptime
+  [ -n "$(read_clock uptime)" ] || clock=epoch
+  [ -n "$(read_clock "$clock")" ] || clock=''
+  started=$(read_clock "$clock")
+  paused=0
   while :; do
     # shellcheck disable=SC2086
     if $COMPOSE exec -T app python -c "$HEALTH_PY" >/dev/null 2>&1 </dev/null; then
       return 0
     fi
-    if [ -n "$started" ]; then
-      now_s=$(epoch)
-      [ -z "$now_s" ] || waited=$((now_s - started))
+    waited=$paused
+    now_s=$(read_clock "$clock")
+    if [ -n "$started" ] && [ -n "$now_s" ] && [ "$((now_s - started))" -gt "$waited" ]; then
+      waited=$((now_s - started))
     fi
     [ "$waited" -lt "$health_timeout" ] || return 1
     sleep 2
-    [ -n "$started" ] || waited=$((waited + 2))
+    paused=$((paused + 2))
   done
 }
 
