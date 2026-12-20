@@ -39,6 +39,7 @@ case "$1" in
     exit 0 ;;
   up)
     [ "$2" = -d ] || { echo "unexpected: $*" >&2; exit 64; }
+    if in_list "$(cat "$state/built")" "${FAKE_UP_FAIL:-}"; then echo "fake up failed" >&2; exit 1; fi
     cp "$state/built" "$state/running"
     exit 0 ;;
   exec) ;;
@@ -59,6 +60,9 @@ case "$service" in
         shift
         case "$*" in
           *healthz*)
+            probes=$(( $(cat "$state/probes" 2>/dev/null || echo 0) + 1 ))
+            echo "$probes" > "$state/probes"
+            if [ "$probes" -le "${FAKE_HEALTHY_AFTER:-0}" ]; then exit 1; fi
             if in_list "$(cat "$state/running")" "${FAKE_UNHEALTHY:-}"; then exit 1; fi ;;
           *) exec python3 "$@" ;;
         esac ;;
@@ -451,3 +455,148 @@ def test_lock_is_released_after_a_failure(install):
     install.publish()
     install.run(FAKE_CURL_FAIL="1")
     assert not lock_dir(install).exists()
+
+
+# -- backing up, deploying, rolling back ------------------------------------------
+
+
+def backups(dest: Path) -> list[Path]:
+    if not dest.exists():
+        return []
+    return sorted(p for p in dest.iterdir() if p.name.startswith("dickens-backup-") and not p.name.endswith(".partial"))
+
+
+def first(calls: list[str], prefix: str) -> int:
+    return next(i for i, call in enumerate(calls) if call.startswith(prefix))
+
+
+def test_updates_when_checks_pass(install):
+    old = install.head()
+    new = install.publish(message="Count lighted pieces")
+    dest = install.tmp / "backups"
+    result = install.run(str(dest))
+    assert result.returncode == 0, output(result)
+    assert install.head() == new
+    assert install.running() == new
+    assert len(backups(dest)) == 1
+    calls = install.compose_calls()
+    order = [first(calls, p) for p in ("exec -T db", "exec -T app tar", "build", "up -d")]
+    assert order == sorted(order), calls
+    assert any("healthz" in call for call in calls[order[-1]:])
+    assert f"Updated {old[:7]}" in result.stdout
+    assert new[:7] in result.stdout
+    assert "Count lighted pieces" in result.stdout
+    assert str(backups(dest)[0]) in result.stdout
+
+
+def test_update_that_changes_update_sh_itself(install):
+    script = (install.seed / "scripts" / "update.sh").read_text()
+    new = install.publish("scripts/update.sh", script.replace("set -eu", "set -eu\n# a newer updater", 1),
+                          "Change the updater")
+    result = install.run(str(install.tmp / "backups"))
+    assert result.returncode == 0, output(result)
+    assert install.head() == new
+    assert install.running() == new
+    assert "Updated" in result.stdout.splitlines()[-1]
+
+
+def test_relative_backup_folder_is_from_where_it_was_run(install):
+    install.publish()
+    result = install.run("my-backups", cwd=install.tmp)
+    assert result.returncode == 0, output(result)
+    assert len(backups(install.tmp / "my-backups")) == 1
+    assert not (install.clone / "my-backups").exists()
+
+
+def test_default_backup_folder_is_ignored_by_git(install):
+    install.publish()
+    result = install.run()
+    assert result.returncode == 0, output(result)
+    assert len(backups(install.clone / "backups")) == 1
+    assert git(install.clone, "status", "--porcelain") == ""
+
+
+def test_keep_is_passed_to_the_backup(install):
+    install.publish()
+    dest = install.tmp / "backups"
+    (dest / "dickens-backup-20200101-000000").mkdir(parents=True)
+    result = install.run(str(dest), KEEP="1")
+    assert result.returncode == 0, output(result)
+    assert [p.name for p in backups(dest)] != ["dickens-backup-20200101-000000"]
+    assert len(backups(dest)) == 1
+
+
+def test_backup_failure_changes_nothing(install):
+    old = install.head()
+    install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_DB_FAIL="1")
+    assert result.returncode == 1
+    assert "backup failed" in result.stderr
+    assert install.head() == old
+    assert install.running() == old
+    assert not deployed(install)
+
+
+def test_untracked_file_in_the_way_changes_nothing(install):
+    old = install.head()
+    install.publish("notes.txt", "from GitHub\n")
+    (install.clone / "notes.txt").write_text("mine\n")
+    result = install.run(str(install.tmp / "backups"))
+    assert result.returncode == 1
+    assert install.head() == old
+    assert (install.clone / "notes.txt").read_text() == "mine\n"
+    assert not deployed(install)
+
+
+def test_build_failure_puts_the_code_back(install):
+    old = install.head()
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_BUILD_FAIL=new)
+    assert result.returncode == 1
+    assert "build failed" in result.stderr
+    assert install.head() == old
+    assert install.running() == old
+    assert not any(call.startswith("up") for call in install.compose_calls())
+
+
+def test_waits_for_the_app_to_come_up(install):
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), FAKE_HEALTHY_AFTER="1", UPDATE_HEALTH_TIMEOUT="10")
+    assert result.returncode == 0, output(result)
+    assert install.running() == new
+    assert sum("healthz" in call for call in install.compose_calls()) == 2
+
+
+@pytest.mark.parametrize("failure", ["FAKE_UNHEALTHY", "FAKE_UP_FAIL"])
+def test_new_version_that_does_not_come_up_is_rolled_back(install, failure):
+    old = install.head()
+    new = install.publish()
+    dest = install.tmp / "backups"
+    result = install.run(str(dest), UPDATE_HEALTH_TIMEOUT="0", **{failure: new})
+    assert result.returncode == 1
+    assert install.head() == old
+    assert install.running() == old
+    text = output(result)
+    assert f"Rolled back to {old[:7]}" in text
+    assert "not undone" in text
+    assert str(backups(dest)[0]) in text
+    assert [c.split()[0] for c in install.compose_calls() if c.startswith(("build", "up"))] == ["build", "up", "build", "up"]
+
+
+def test_rollback_that_does_not_come_up_either(install):
+    old = install.head()
+    new = install.publish()
+    result = install.run(str(install.tmp / "backups"), UPDATE_HEALTH_TIMEOUT="0", FAKE_UNHEALTHY=f"{new} {old}")
+    assert result.returncode == 1
+    assert install.head() == old
+    assert "previous version did not come up either" in result.stderr
+
+
+def test_rolled_back_update_is_tried_again_next_run(install):
+    new = install.publish()
+    install.run(str(install.tmp / "backups"), UPDATE_HEALTH_TIMEOUT="0", FAKE_UNHEALTHY=new)
+    # backup.sh names backups by the second; real runs are a night apart.
+    result = install.run(str(install.tmp / "next-night"), UPDATE_HEALTH_TIMEOUT="0")
+    assert result.returncode == 0, output(result)
+    assert install.head() == new
+    assert install.running() == new

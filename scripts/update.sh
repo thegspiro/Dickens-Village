@@ -11,12 +11,21 @@
 #   2. fetches main from GitHub, and stops if there is nothing new
 #   3. asks GitHub whether every check passed on the new commit. If they are
 #      still running, failed, or have not started, it tries again next run.
+#   4. backs up with scripts/backup.sh into BACKUP_DIR (default: backups/ in
+#      the clone); if the backup fails, nothing is changed
+#   5. moves the clone to the new commit and rebuilds the image; if the build
+#      fails, the code is put back and the running app is never touched
+#   6. restarts the app (pending migrations run on start, as always) and waits
+#      for /healthz. If the app does not come up, the previous version is built
+#      and started again. Database changes the new version made are not undone:
+#      restore the backup from step 4 if you need to. The next run tries again.
 #
 # Settings (environment variables):
 #   DOCKER_COMPOSE         the compose command (default: "docker compose")
 #   UPDATE_BRANCH          the branch to follow (default: main)
 #   UPDATE_GITHUB_REPO     owner/name on GitHub (default: read from the origin remote)
 #   UPDATE_HEALTH_TIMEOUT  seconds to wait for the app to come up (default: 300)
+#   KEEP                   passed to backup.sh: keep only this many newest backups
 #
 # Exit status: 0 when up to date, updated, or waiting for GitHub's checks;
 # 1 when something needs your attention (the log says what).
@@ -50,6 +59,9 @@ elif pending:
 else:
     print("passed %d" % len(runs))
 '
+
+# The container's own health check (see the Dockerfile).
+HEALTH_PY="import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status == 200 else 1)"
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 fail() { log "ERROR: $*" >&2; exit 1; }
@@ -106,6 +118,41 @@ github_checks() {
   # shellcheck disable=SC2086  # $COMPOSE may be two words
   verdict=$($COMPOSE exec -T app python -I -c "$CHECKS_PY" < "$checks") \
     || fail "Could not read GitHub's answer about its checks (is the app container running?)."
+}
+
+# Back up into $1 with scripts/backup.sh. Sets backup_path.
+backup() {
+  if sh scripts/backup.sh "$1" > "$lock/backup.log" 2>&1; then backed_up=yes; else backed_up=no; fi
+  while IFS= read -r line; do log "  $line"; done < "$lock/backup.log"
+  [ "$backed_up" = yes ] || fail "The backup failed, so nothing was updated."
+  backup_path=$(sed -n 's/^Backup written to //p' "$lock/backup.log" | tail -n 1)
+}
+
+# Wait up to $health_timeout seconds for /healthz to answer inside the app container.
+wait_healthy() {
+  waited=0
+  while :; do
+    # shellcheck disable=SC2086
+    if $COMPOSE exec -T app python -c "$HEALTH_PY" >/dev/null 2>&1 </dev/null; then
+      return 0
+    fi
+    [ "$waited" -lt "$health_timeout" ] || return 1
+    sleep 2
+    waited=$((waited + 2))
+  done
+}
+
+# Start the image just built and wait for it to answer. Returns 0 if healthy.
+start_and_check() {
+  # shellcheck disable=SC2086
+  $COMPOSE up -d || return 1
+  log "Waiting up to ${health_timeout}s for the app to answer /healthz..."
+  wait_healthy
+}
+
+put_code_back() {
+  git reset -q --keep "$old" \
+    || fail "$1 Could not put the code back to $(short "$old"): run 'git reset --keep $old' in $root."
 }
 
 main() {
@@ -170,6 +217,36 @@ main() {
     none) log "Not updating yet: GitHub has no checks for $(short "$new"). Trying again next time."; return 0 ;;
     *) fail "Unexpected answer about GitHub's checks: $verdict" ;;
   esac
+
+  log "Backing up before updating..."
+  backup "$dest"
+
+  git merge --ff-only -q "$new" \
+    || fail "Could not move the clone to $(short "$new") (see git's message above). Nothing was updated."
+  log "Changes in this update:"
+  git log --format='%h %s' -n 20 "$old..$new" | while IFS= read -r line; do log "  $line"; done
+
+  log "Building $(short "$new")..."
+  # shellcheck disable=SC2086
+  if ! $COMPOSE build; then
+    put_code_back "The build failed."
+    fail "The build failed, so nothing was updated: still running $(short "$old")."
+  fi
+
+  log "Starting $(short "$new")..."
+  if start_and_check; then
+    log "Updated $(short "$old") -> $(short "$new"). The backup from before the update is in $backup_path."
+    return 0
+  fi
+
+  log "$(short "$new") did not come up. Rolling back to $(short "$old")..." >&2
+  put_code_back "$(short "$new") did not come up."
+  log "Building and starting $(short "$old") again..."
+  # shellcheck disable=SC2086
+  if $COMPOSE build && start_and_check; then
+    fail "Rolled back to $(short "$old"): $(short "$new") did not come up (see docker compose logs app). If it changed the database, that change is not undone; the backup from before the update is in $backup_path. The next run tries again."
+  fi
+  fail "The previous version did not come up either. See docker compose logs app; the backup from before the update is in $backup_path."
 }
 
 # Everything above is a function, so the shell has read the whole script before
