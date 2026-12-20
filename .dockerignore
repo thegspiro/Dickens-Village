@@ -6,3 +6,4 @@
 .pytest_cache
 uploads
 app/static/vendor
+backups
