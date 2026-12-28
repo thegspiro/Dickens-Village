@@ -185,7 +185,8 @@ def parse_label_size(raw: str | None) -> LabelSize | None:
     to a hundredth of an inch."""
     if not raw:
         return None
-    match = re.fullmatch(r"\s*(\d{1,2}(?:\.\d{1,2})?)\s*[x×X]\s*(\d{1,2}(?:\.\d{1,2})?)\s*", raw)
+    side = r"(\d{1,2}(?:\.\d{1,2})?|\.\d{1,2})"  # "2", "2.25" or ".75"
+    match = re.fullmatch(rf"\s*{side}\s*[x×X]\s*{side}\s*", raw)
     if not match:
         return None
     try:

@@ -181,13 +181,16 @@ scripts/backup.sh /path/to/backups
 ```
 Each run writes `dickens-backup-YYYYMMDD-HHMMSS/` with `database.sql.gz` (a consistent `mysqldump`), `uploads.tar.gz` (every photo and scan) and `SHA256SUMS`. Both archives are checked before the script reports success, and the folder is readable by you only. Set `KEEP=14` to also delete all but the 14 newest backups in that folder. To run it every night, add it to cron (on Unraid, the User Scripts plugin), for example `cd /mnt/user/appdata/dickens-village && KEEP=14 scripts/backup.sh /mnt/user/backups/dickens-village`.
 
-To restore one, which **replaces** the current data:
+To restore one, which **replaces** the current data (replace `BACKUP` with the backup's folder, and paste the block as a whole):
 ```sh
-docker compose stop app
-gunzip -c BACKUP/database.sql.gz | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"'
-gunzip -c BACKUP/uploads.tar.gz | docker compose run --rm -T --no-deps --entrypoint tar app -xf - -C /data/uploads
+gzip -t BACKUP/database.sql.gz BACKUP/uploads.tar.gz &&
+docker compose stop app &&
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" -e "DROP DATABASE \`$MYSQL_DATABASE\`; CREATE DATABASE \`$MYSQL_DATABASE\`"' &&
+gunzip -c BACKUP/database.sql.gz | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' &&
+gunzip -c BACKUP/uploads.tar.gz | docker compose run --rm -T --no-deps --entrypoint tar app -xf - -C /data/uploads &&
 docker compose start app
 ```
+Each step runs only if the one before it worked. The first checks that the backup isn't damaged. The third deletes the app's database and makes an empty one: otherwise tables added after the backup was made, such as the tags table, would keep their newer contents. If a later step fails, the backup itself is untouched: fix the cause and paste the block again.
 
 On AWS with RDS, run `mysqldump --single-transaction` against the RDS endpoint and back up the EFS uploads folder (or use RDS snapshots and AWS Backup).
 

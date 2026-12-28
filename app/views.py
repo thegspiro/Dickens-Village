@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import logging
 import math
+from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -1602,6 +1603,26 @@ def tag_list() -> Any:
                            blank_only=blank_only, max_blank=tag_rules.MAX_BLANK_TAGS)
 
 
+def _labelled_choices(tree: PlaceTree) -> list[dict[str, Any]]:
+    """Every piece and extra for the tag page's picker. Copies of a piece can share a name and
+    number, so each is shown with where it's stored, and its record number if that matches too."""
+    choices = repo().piece_choices()
+    for c in choices:
+        where = tree.path_text(c["storage_place_id"])
+        if c["kind"] == "item":
+            parts = [f"{c['name']} (#{c['item_number']})" if c["item_number"] else c["name"], village_name(c["village"])]
+        else:
+            parts = [c["description"], f"for {c['item_name']}", village_name(c["village"])]
+            if not where and (kept := tree.path_text(c["item_place_id"])):
+                where = f"With the piece · {kept}"
+        c["label"] = " · ".join([*parts, where] if where else parts)
+    seen = Counter((c["kind"], c["label"]) for c in choices)
+    for c in choices:
+        if seen[c["kind"], c["label"]] > 1:
+            c["label"] += f" · record {c['id']}"
+    return choices
+
+
 @bp.get("/tags/<code>")
 @login_required
 def tag_detail(code: str) -> Any:
@@ -1611,7 +1632,7 @@ def tag_detail(code: str) -> Any:
     tree = _place_tree()
     # Every village's places; the village is named so same-named places can be told apart.
     places = [(pid, f"{text} · {village_name(tree.village_of(pid))}") for pid, text in tree.options(None, None)]
-    return render_template("tag_detail.html", tag=tag, kind=_tag_kind(tag), choices=repo().piece_choices(),
+    return render_template("tag_detail.html", tag=tag, kind=_tag_kind(tag), choices=_labelled_choices(tree),
                            places=places, base_from_setting=bool(
                                current_app.config["DICKENS"].public_base_url))
 

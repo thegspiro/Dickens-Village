@@ -124,3 +124,58 @@ def test_bad_keep_values_are_refused_before_anything_runs(run, tmp_path, keep):
     result = run(dest, KEEP=keep)
     assert result.returncode == 1 and "KEEP must be" in result.stderr
     assert not dest.exists() and not run.log.exists()
+
+
+# -- restoring (the commands in README.md) -------------------------------------------
+
+README = SCRIPT.parent.parent / "README.md"
+
+FAKE_DOCKER = r"""#!/bin/sh
+# Stand-in for `docker`: records each call, then what was piped into it.
+{ printf 'CALL %s\n' "$*"; } >> "$FAKE_LOG"
+case "$*" in
+  *"DROP DATABASE"*) if [ -n "${FAKE_DROP_FAIL:-}" ]; then exit 1; fi ;;
+  *" mysql "*|*"--entrypoint tar"*) cat >> "$FAKE_LOG" ;;
+esac
+"""
+
+
+def restore(shell: list[str], tmp_path: Path, database: bytes, **env: str) -> tuple[int, str]:
+    """Run README's restore commands on a backup; returns the exit status and what docker was asked to do."""
+    section = README.read_text().split("To restore one,", 1)[1]
+    commands = section.split("```sh\n", 1)[1].split("```", 1)[0]
+    (tmp_path / "BACKUP").mkdir()
+    (tmp_path / "BACKUP" / "database.sql.gz").write_bytes(database)
+    (tmp_path / "BACKUP" / "uploads.tar.gz").write_bytes(gzip.compress(b"the uploads\n"))
+    docker = tmp_path / "bin" / "docker"
+    docker.parent.mkdir()
+    docker.write_text(FAKE_DOCKER)
+    docker.chmod(0o755)
+    log = tmp_path / "docker.log"
+    log.touch()
+    result = subprocess.run([*shell, "-c", commands], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                            env={**os.environ, "PATH": f"{docker.parent}:{os.environ['PATH']}",
+                                 "FAKE_LOG": str(log), **env})
+    return result.returncode, log.read_text()
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda s: s[0])
+def test_restoring_empties_the_database_before_loading_the_backup(shell, tmp_path):
+    """A table newer than the backup (such as tags) must not survive the restore."""
+    status, log = restore(shell, tmp_path, gzip.compress(b"the dump\n"))
+    assert status == 0
+    steps = [log.index(text) for text in ("compose stop app", "DROP DATABASE", "CREATE DATABASE", "the dump",
+                                          "the uploads", "compose start app")]
+    assert steps == sorted(steps)
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda s: s[0])
+def test_a_damaged_backup_is_noticed_before_anything_is_replaced(shell, tmp_path):
+    status, log = restore(shell, tmp_path, gzip.compress(b"the dump\n" * 100)[:-9])
+    assert status != 0 and log == ""
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda s: s[0])
+def test_nothing_is_loaded_when_the_database_could_not_be_emptied(shell, tmp_path):
+    status, log = restore(shell, tmp_path, gzip.compress(b"the dump\n"), FAKE_DROP_FAIL="1")
+    assert status != 0 and "the dump" not in log and "start app" not in log

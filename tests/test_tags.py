@@ -65,7 +65,8 @@ def test_label_sizes():
     assert t.parse_label_size("4 × 6").layout == "tall"
     assert t.parse_label_size("1x1").layout == "square"
     assert t.parse_label_size("1.5X1").key == "1.5x1"
-    for bad in (None, "", "0.5x1", "9x1", "2x", "2.255x1", "-2x1", "2;x1", "1e1x1"):
+    assert t.parse_label_size(".75x1.5").key == "0.75x1.5"
+    for bad in (None, "", ".", ".x1", ".5x1", "0.5x1", "9x1", "2x", "2.255x1", "-2x1", "2;x1", "1e1x1"):
         assert t.parse_label_size(bad) is None, bad
     assert all(t.parse_label_size(key) for key, _ in t.LABEL_PRESETS)
 
@@ -344,3 +345,23 @@ def test_export_lists_tags(logged_in, fake_repo):
     doc = export.collection_json(fake_repo.export_data(), dt.datetime(2026, 12, 10))
     assert doc["tags"] == [{"code": code, "item_id": item_id, "extra_id": None, "place_id": None, "note": None,
                             "added": "2026-12-01T09:00:00"}]
+
+
+def test_picker_tells_copies_of_a_piece_apart(logged_in, fake_repo):
+    drawer_a, drawer_b = add_place(fake_repo, "Drawer A"), add_place(fake_repo, "Drawer B")
+    same = {"name": "Twin House", "item_number": "56.1"}
+    in_a = add_item(logged_in, **same, storage_place_id=str(drawer_a))
+    in_b = add_item(logged_in, **same, storage_place_id=str(drawer_b))
+    loose = [add_item(logged_in, **same) for _ in range(2)]
+    extra = fake_repo.add_extra(in_a, {"description": "Cord"})
+    moved = fake_repo.add_extra(in_a, {"description": "Cord", "storage_place_id": drawer_b})
+    logged_in.post("/tags/new", data={"count": "1", "csrf_token": csrf(logged_in)})
+    page = logged_in.get(f"/tags/{only_code(fake_repo)}").get_data(as_text=True).replace("&#39;", "'")
+    piece = "Twin House (#56.1) · Dickens' Village"
+    cord = "Cord · for Twin House · Dickens' Village"
+    assert f'value="item:{in_a}" >{piece} · Drawer A</option>' in page
+    assert f'value="item:{in_b}" >{piece} · Drawer B</option>' in page
+    for item_id in loose:  # nothing else differs, so the record number from the page's address
+        assert f'value="item:{item_id}" >{piece} · record {item_id}</option>' in page
+    assert f'value="extra:{extra}" >{cord} · With the piece · Drawer A</option>' in page
+    assert f'value="extra:{moved}" >{cord} · Drawer B</option>' in page

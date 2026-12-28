@@ -1365,6 +1365,13 @@ def test_tags_attach_move_and_survive_deletes(repo):
     rows, total = repo.list_tags(limit=2, offset=4)
     assert [t["code"] for t in rows] == [extra_code, item_code] and total == 6  # newest first
 
+    # the picker's choices say where each piece and extra is stored
+    kept = repo.create_item(item(name="Kept", storage_place_id=str(shelf)))
+    repo.add_extra(kept, parse_extra_form({"description": "Bulb"})[0])
+    choices = {c.get("name") or c["description"]: c for c in repo.piece_choices()}
+    assert (choices["Kept"]["storage_place_id"], choices["Tagged"]["storage_place_id"]) == (shelf, None)
+    assert (choices["Bulb"]["storage_place_id"], choices["Bulb"]["item_place_id"]) == (None, shelf)
+
     # moving a tag takes it off what it was on
     assert repo.attach_tag(item_code, "place", shelf) == "ok"
     row = repo.get_tag(item_code)

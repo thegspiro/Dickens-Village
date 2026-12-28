@@ -1241,9 +1241,10 @@ class MySQLRepository:
         return deleted
 
     def piece_choices(self) -> list[dict[str, Any]]:
-        """Every piece (id, name, number, village) and its extras, for attaching a tag."""
-        pieces = self._all("SELECT id, name, item_number, village FROM items ORDER BY name, id")
-        extras = self._all("SELECT e.id, e.item_id, e.description, i.name AS item_name, i.village "
+        """Every piece (id, name, number, village, storage place) and its extras, for attaching a tag."""
+        pieces = self._all("SELECT id, name, item_number, village, storage_place_id FROM items ORDER BY name, id")
+        extras = self._all("SELECT e.id, e.item_id, e.description, i.name AS item_name, i.village, "
+                           "e.storage_place_id, i.storage_place_id AS item_place_id "
                            "FROM item_extras e JOIN items i ON i.id = e.item_id ORDER BY i.name, e.description, e.id")
         self._end_read()
         return [{"kind": "item", **p} for p in pieces] + [{"kind": "extra", **e} for e in extras]

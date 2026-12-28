@@ -664,9 +664,11 @@ class FakeRepository:
         pieces = sorted(self.items.values(), key=lambda i: (i["name"], i["id"]))
         extras = sorted(self.extras.values(), key=lambda e: (self.items[e["item_id"]]["name"], e["description"]))
         return ([{"kind": "item", "id": i["id"], "name": i["name"], "item_number": i.get("item_number"),
-                  "village": i.get("village")} for i in pieces]
+                  "village": i.get("village"), "storage_place_id": i.get("storage_place_id")} for i in pieces]
                 + [{"kind": "extra", "id": e["id"], "item_id": e["item_id"], "description": e["description"],
-                    "item_name": self.items[e["item_id"]]["name"], "village": self.items[e["item_id"]].get("village")}
+                    "item_name": self.items[e["item_id"]]["name"], "village": self.items[e["item_id"]].get("village"),
+                    "storage_place_id": e.get("storage_place_id"),
+                    "item_place_id": self.items[e["item_id"]].get("storage_place_id")}
                    for e in extras])
 
     def export_data(self) -> dict[str, list[dict[str, Any]]]:
