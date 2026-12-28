@@ -135,7 +135,8 @@ FAKE_DOCKER = r"""#!/bin/sh
 { printf 'CALL %s\n' "$*"; } >> "$FAKE_LOG"
 case "$*" in
   *"DROP DATABASE"*) if [ -n "${FAKE_DROP_FAIL:-}" ]; then exit 1; fi ;;
-  *" mysql "*|*"--entrypoint tar"*) cat >> "$FAKE_LOG" ;;
+  *" mysql "*) cat >> "$FAKE_LOG" ;;
+  *"--entrypoint tar"*" -xzf - "*) gzip -dc >> "$FAKE_LOG" ;;
 esac
 """
 
@@ -148,7 +149,7 @@ def restore(shell: list[str], tmp_path: Path, database: bytes, **env: str) -> tu
     (tmp_path / "BACKUP" / "database.sql.gz").write_bytes(database)
     (tmp_path / "BACKUP" / "uploads.tar.gz").write_bytes(gzip.compress(b"the uploads\n"))
     docker = tmp_path / "bin" / "docker"
-    docker.parent.mkdir()
+    docker.parent.mkdir(exist_ok=True)
     docker.write_text(FAKE_DOCKER)
     docker.chmod(0o755)
     log = tmp_path / "docker.log"
@@ -164,6 +165,7 @@ def test_restoring_empties_the_database_before_loading_the_backup(shell, tmp_pat
     """A table newer than the backup (such as tags) must not survive the restore."""
     status, log = restore(shell, tmp_path, gzip.compress(b"the dump\n"))
     assert status == 0
+    assert not (tmp_path / "BACKUP" / "database.sql").exists()  # the unpacked copy is tidied away
     steps = [log.index(text) for text in ("compose stop app", "DROP DATABASE", "CREATE DATABASE", "the dump",
                                           "the uploads", "compose start app")]
     assert steps == sorted(steps)
@@ -179,3 +181,13 @@ def test_a_damaged_backup_is_noticed_before_anything_is_replaced(shell, tmp_path
 def test_nothing_is_loaded_when_the_database_could_not_be_emptied(shell, tmp_path):
     status, log = restore(shell, tmp_path, gzip.compress(b"the dump\n"), FAKE_DROP_FAIL="1")
     assert status != 0 and "the dump" not in log and "start app" not in log
+
+
+@pytest.mark.parametrize("shell", SHELLS, ids=lambda s: s[0])
+def test_nothing_is_replaced_when_the_backup_passes_its_check_but_then_cannot_be_read(shell, tmp_path):
+    gunzip = tmp_path / "bin" / "gunzip"
+    gunzip.parent.mkdir()
+    gunzip.write_text("#!/bin/sh\nexit 1\n")
+    gunzip.chmod(0o755)
+    status, log = restore(shell, tmp_path, gzip.compress(b"the dump\n"))
+    assert status != 0 and log == ""

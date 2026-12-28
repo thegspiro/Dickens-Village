@@ -184,13 +184,15 @@ Each run writes `dickens-backup-YYYYMMDD-HHMMSS/` with `database.sql.gz` (a cons
 To restore one, which **replaces** the current data (replace `BACKUP` with the backup's folder, and paste the block as a whole):
 ```sh
 gzip -t BACKUP/database.sql.gz BACKUP/uploads.tar.gz &&
+gunzip -c BACKUP/database.sql.gz > BACKUP/database.sql &&
 docker compose stop app &&
 docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" -e "DROP DATABASE \`$MYSQL_DATABASE\`; CREATE DATABASE \`$MYSQL_DATABASE\`"' &&
-gunzip -c BACKUP/database.sql.gz | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' &&
-gunzip -c BACKUP/uploads.tar.gz | docker compose run --rm -T --no-deps --entrypoint tar app -xf - -C /data/uploads &&
-docker compose start app
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' < BACKUP/database.sql &&
+docker compose run --rm -T --no-deps --entrypoint tar app -xzf - -C /data/uploads < BACKUP/uploads.tar.gz &&
+docker compose start app &&
+rm BACKUP/database.sql
 ```
-Each step runs only if the one before it worked. The first checks that the backup isn't damaged. The third deletes the app's database and makes an empty one: otherwise tables added after the backup was made, such as the tags table, would keep their newer contents. If a later step fails, the backup itself is untouched: fix the cause and paste the block again.
+Each step runs only if the one before it worked. The first two check that the backup isn't damaged and unpack the database next to it (`database.sql`, removed at the end). Only then is the app stopped. The fourth deletes the app's database and makes an empty one: otherwise tables added after the backup was made, such as the tags table, would keep their newer contents. If a later step fails, the app stays stopped and the backup itself is untouched: fix the cause and paste the block again.
 
 On AWS with RDS, run `mysqldump --single-transaction` against the RDS endpoint and back up the EFS uploads folder (or use RDS snapshots and AWS Backup).
 
