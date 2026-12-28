@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "_tags.html" import nfc_button %}
+{% block title %}Tag {{ tag.code }}{% endblock %}
+{% block content %}
+<nav class="breadcrumbs"><a href="{{ url_for('main.tag_list') }}">Tags</a></nav>
+<div class="title-row">
+  <h1>Tag <span class="tag-code">{{ tag.code }}</span></h1>
+  <div class="actions"><a class="button" href="{{ url_for('main.labels', codes=tag.code) }}">Print label</a></div>
+</div>
+<div class="columns">
+  <section class="card">
+    <h2>{% if kind %}On{% else %}Blank tag{% endif %}</h2>
+    {% set lines = tag_lines(tag) %}
+    {% if kind %}
+      <p><a href="{{ tag_target_url(tag) }}"><strong>{{ lines.title }}</strong></a>
+        <span class="muted">{{ {'item': 'Piece', 'extra': 'Extra', 'place': 'Place'}[kind] }}</span></p>
+      {% if lines.detail %}<p class="muted">{{ lines.detail }}</p>{% endif %}
+      {% if lines.where %}<p>{{ lines.where }}</p>{% endif %}
+    {% else %}
+      <p>This tag isn't on anything yet. Choose what it's on below.</p>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.tag_note', code=tag.code) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="note">Where it's stuck <span class="muted">(optional)</span></label>
+      <div class="inline-fields">
+        <input id="note" name="note" maxlength="60" value="{{ tag.note or '' }}" placeholder="e.g. Foam insert, Box, Underneath">
+        <button type="submit" class="secondary">Save</button>
+      </div>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Scan or tap</h2>
+    <div class="qr-preview">{{ tag_qr(tag.code) }}</div>
+    <p class="tag-link">{{ tag_link(tag.code) }}</p>
+    <p>{{ nfc_button(tag.code) }}</p>
+    <p class="hint">Writing NFC tags works in Chrome on Android (over HTTPS). On an iPhone, copy the link and write it as a URL record with an app such as NFC Tools.</p>
+    {% if not base_from_setting %}<p class="hint">The link uses the address this page was opened at. To fix it to your HTTPS address, set <code>PUBLIC_BASE_URL</code>.</p>{% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h2>{{ 'Move this tag' if kind else 'Put this tag on something' }}</h2>
+  <form method="post" action="{{ url_for('main.tag_attach', code=tag.code) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="target">Piece, extra or place</label>
+    <select id="target" name="target" required>
+      <option value="">Choose…</option>
+      <optgroup label="Pieces">
+        {% for c in choices if c.kind == 'item' %}<option value="item:{{ c.id }}" {% if tag.item_id == c.id %}selected{% endif %}>{{ c.name }}{% if c.item_number %} (#{{ c.item_number }}){% endif %} · {{ village_name(c.village) }}</option>{% endfor %}
+      </optgroup>
+      <optgroup label="Extras">
+        {% for c in choices if c.kind == 'extra' %}<option value="extra:{{ c.id }}" {% if tag.extra_id == c.id %}selected{% endif %}>{{ c.description }} · for {{ c.item_name }} · {{ village_name(c.village) }}</option>{% endfor %}
+      </optgroup>
+      <optgroup label="Places">
+        {% for pid, text in places %}<option value="place:{{ pid }}" {% if tag.place_id == pid %}selected{% endif %}>{{ text }}</option>{% endfor %}
+      </optgroup>
+    </select>
+    <button type="submit">{{ 'Move tag' if kind else 'Attach tag' }}</button>
+  </form>
+  {% if kind %}
+  <form method="post" action="{{ url_for('main.tag_detach', code=tag.code) }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="secondary">Make it blank</button>
+  </form>
+  {% endif %}
+  <form method="post" action="{{ url_for('main.tag_delete', code=tag.code) }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="danger">Delete tag</button>
+  </form>
+  <p class="hint">Deleting a tag makes its label or NFC tag stop working. To reuse a sticker, make it blank or move it instead.</p>
+</section>
+{% endblock %}
