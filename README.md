@@ -7,6 +7,7 @@ A self-hosted tracker for a Department 56 Dickens' Village collection: buildings
 - **Villages:** Dickens' Village and the Holy Land Village are kept apart. The switch at the top of every page picks the village. The collection list, Storage, Catalog and Summary then show only that village. New pieces go in the chosen village, and a piece's form can move it to the other one. Each village has its own storage places and display spots, so both can have a "Tub 1". The lookup offers the village's own lists plus the General Village Accessories. Links between buildings and figures stay within a village. Exports cover both villages, with a village column. Everything entered before villages existed is in Dickens' Village.
 - **Pieces** in three categories: Building, Figure / Person, Accessory / Decoration. Each piece records its item number, series, year introduced and year retired.
 - **Storage places:** places can sit inside each other as deep as you need, for example Garage › Cabinet 2 › Drawer 3 › Spot B. Each place has a name and an optional type, shown before a short name ("Drawer" + "3" reads "Drawer 3"). Mark a place as a **display spot** (a table, shelf or mantel) to record where a piece goes when it's put out. Each piece has a place it's stored in and a display spot. Each extra (a light cord, say) can have its own place, or stay with its piece. The **Storage** page shows the whole tree with counts. Each place has its own page listing what belongs in it, what's inside the places within it, and which of those pieces are out on display. The collection list can filter by place, including the places inside it.
+- **Tags and labels:** put QR labels and NFC tags on pieces, extras (a light cord's bag), storage places (a drawer, a spot, a foam insert) and display spots. Scanning or tapping one opens that page. See [Tags, QR labels and NFC tags](#tags-qr-labels-and-nfc-tags).
 - **Current condition:** a grade (Mint → Damaged), condition notes, the date you last checked, and whether you have the original box and sleeve.
 - **Extras:** any number per piece (light cord, bulb, sign…), each with its own quantity, condition and notes. The collection list can filter on "has extras."
 - **Links** between a building and the figures and accessories that go with it.
@@ -147,11 +148,23 @@ If you also run `backup.sh` from cron, give it a different time.
 
 Each update leaves the previous image behind, untagged. `docker image prune` removes it, along with every other untagged image on the host.
 
+## Tags, QR labels and NFC tags
+
+A tag is a QR label, an NFC tag, or both, holding a link such as `https://village.example.com/t/K7Q2XM9P`. Opening the link shows whatever the tag is on: a piece, an extra (it opens the piece, at that extra), or a storage place. A piece or place can have several tags, for example one on the building and one on its foam insert.
+
+- **Add a tag:** use the **Tags and labels** section on a piece's page, a place's page, or an extra's Edit page. Give a tag a note saying where it's stuck ("Foam insert") on its own page, from the **Tags** menu.
+- **Print labels:** press **Print label** (or **Print all labels**). Choose the label size: 2.25 × 1.25, 2 × 1, 1.5 × 1, 1 × 1, 4 × 2, 4 × 6 inches, or any other size from 0.75 to 8 inches. Each label shows the QR code, the name, the item number or place, and the 8-character code. A 1 × 1 label has room for the QR code and the code only. In the print dialog, choose your label printer (for example a Rollo), set the paper size to the label size, margins to none and scale to 100%. Each label prints on its own page.
+- **Write an NFC tag:** in Chrome on Android, over HTTPS, press **Write NFC tag** and hold a blank NFC sticker (NTAG213 or larger) against the back of the phone. Phones need NFC turned on. iPhones can read these tags but a web page can't write them: press **Copy link**, then write the link as a URL record with an app such as NFC Tools.
+- **Blank tags:** on the **Tags** page, make up to 100 blank tags at once and print their labels to stick on ahead of time. Opening a blank tag's link lets you choose what it's on. You can also type its code into a piece's or place's **Tags and labels** section.
+- **Reuse a tag:** move it to something else, or make it blank, from its page. Deleting a piece, extra or place leaves its tags blank. Deleting a tag makes its label stop working.
+
+Set `PUBLIC_BASE_URL` in `.env` to the address your phone uses, such as your HTTPS reverse-proxy address. Labels then always carry that address, however you opened the site to print them. Without it, labels use the address the page was opened at. A tag only stores the link, so the server address must stay the same: changing it means reprinting labels and rewriting NFC tags. Opening a tag needs you to be logged in. On an iPhone, the Camera app opens QR links in Safari, which keeps its own login separate from the installed app.
+
 ## Exporting your collection
 
 The **Summary** page has download links for:
 - **Pieces (CSV)** and **Extras (CSV)**: one row per piece or extra, for Excel, Numbers or Google Sheets. Cells that a spreadsheet would treat as a formula start with `'`.
-- **Everything (JSON)**: pieces with their extras, links, photos (with captions, in order) and scans, plus every storage place.
+- **Everything (JSON)**: pieces with their extras, links, photos (with captions, in order) and scans, plus every storage place and tag.
 - **Photos and 3D scans (zip)**: every photo and scan at full size, in a folder per piece (and per catalog entry for reference photos), plus the files above. It is streamed, so it can be large without using much memory on the server.
 
 ### Insurance inventory
@@ -168,13 +181,18 @@ scripts/backup.sh /path/to/backups
 ```
 Each run writes `dickens-backup-YYYYMMDD-HHMMSS/` with `database.sql.gz` (a consistent `mysqldump`), `uploads.tar.gz` (every photo and scan) and `SHA256SUMS`. Both archives are checked before the script reports success, and the folder is readable by you only. Set `KEEP=14` to also delete all but the 14 newest backups in that folder. To run it every night, add it to cron (on Unraid, the User Scripts plugin), for example `cd /mnt/user/appdata/dickens-village && KEEP=14 scripts/backup.sh /mnt/user/backups/dickens-village`.
 
-To restore one, which **replaces** the current data:
+To restore one, which **replaces** the current data (replace `BACKUP` with the backup's folder, and paste the block as a whole):
 ```sh
-docker compose stop app
-gunzip -c BACKUP/database.sql.gz | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"'
-gunzip -c BACKUP/uploads.tar.gz | docker compose run --rm -T --no-deps --entrypoint tar app -xf - -C /data/uploads
-docker compose start app
+gzip -t BACKUP/database.sql.gz BACKUP/uploads.tar.gz &&
+gunzip -c BACKUP/database.sql.gz > BACKUP/database.sql &&
+docker compose stop app &&
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" -e "DROP DATABASE \`$MYSQL_DATABASE\`; CREATE DATABASE \`$MYSQL_DATABASE\`"' &&
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' < BACKUP/database.sql &&
+docker compose run --rm -T --no-deps --entrypoint tar app -xzf - -C /data/uploads < BACKUP/uploads.tar.gz &&
+docker compose start app &&
+rm BACKUP/database.sql
 ```
+Each step runs only if the one before it worked. The first two check that the backup isn't damaged and unpack the database next to it (`database.sql`, removed at the end). Only then is the app stopped. The fourth deletes the app's database and makes an empty one: otherwise tables added after the backup was made, such as the tags table, would keep their newer contents. If a later step fails, the app stays stopped and the backup itself is untouched: fix the cause and paste the block again.
 
 On AWS with RDS, run `mysqldump --single-transaction` against the RDS endpoint and back up the EFS uploads folder (or use RDS snapshots and AWS Backup).
 

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_tags.html" import tags_section %}
 {% from "_macros.html" import condition_badge %}
 {% set title = place | place_label %}
 {% block title %}{{ title }}{% endblock %}
@@ -86,6 +87,8 @@
   {% else %}<p class="muted">No pieces have this as their display spot.</p>{% endif %}
 </section>
 {% endif %}
+
+{{ tags_section(tags, 'place', place.id) }}
 
 {% if not children and not place['items'] and not place.displayed and not place.extras %}
 <form method="post" action="{{ url_for('main.place_delete', place_id=place.id) }}">

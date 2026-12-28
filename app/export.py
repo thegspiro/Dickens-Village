@@ -120,6 +120,10 @@ def collection_json(data: dict[str, list[dict[str, Any]]], exported_at: dt.datet
             "path": tree.path_text(int(row["id"])),
         } for row in data.get("places", [])],
         "pieces": pieces,
+        "tags": [{
+            "code": row["code"], "item_id": row.get("item_id"), "extra_id": row.get("extra_id"),
+            "place_id": row.get("place_id"), "note": row.get("note"), "added": _plain(row.get("created_at")),
+        } for row in data.get("tags", [])],
         "catalog_photos": catalog_photos,
     }
 

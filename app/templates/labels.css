@@ -1,0 +1,29 @@
+/* One label size, from /labels.css?size=WxH. All values are numbers the server computed. */
+@page { size: {{ w }}in {{ h }}in; margin: 0; }
+
+.sheet { display: flex; flex-wrap: wrap; gap: .75rem; padding: 1rem 0; }
+.label {
+  width: {{ w }}in; height: {{ h }}in; padding: {{ pad }}in; gap: {{ pad }}in;
+  box-sizing: border-box; overflow: hidden; display: flex;
+  background: #fff; color: #000; border: 1px dashed #999;
+  font-family: Arial, Helvetica, sans-serif; font-size: {{ text_pt }}pt; line-height: 1.15;
+}
+.label .qr { flex: none; width: {{ qr }}in; height: {{ qr }}in; }
+.label .qr svg { display: block; width: 100%; height: 100%; }
+.label .text { min-width: 0; overflow: hidden; display: flex; flex-direction: column; }
+.label .title { font-weight: 700; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.label .detail, .label .where { font-size: {{ small_pt }}pt; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.label .code { font-family: "Courier New", monospace; font-size: {{ small_pt }}pt; letter-spacing: .06em; margin-top: auto; }
+.label.wide { flex-direction: row; align-items: center; }
+.label.tall { flex-direction: column; align-items: center; text-align: center; }
+.label.tall .text { align-items: center; width: 100%; }
+.label.square { flex-direction: column; align-items: center; justify-content: center; gap: 0; }
+.label.square .title, .label.square .detail, .label.square .where { display: none; }
+
+@media print {
+  html, body, .labels-page main { margin: 0; padding: 0; background: #fff; max-width: none; }
+  .no-print { display: none !important; }
+  .sheet { display: block; padding: 0; }
+  .label { border: none; break-after: page; page-break-after: always; }
+  .label:last-child { break-after: auto; page-break-after: auto; }
+}

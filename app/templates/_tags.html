@@ -1,0 +1,45 @@
+{# The "Tags and labels" section on a piece, extra or place page. #}
+{% macro nfc_button(code) -%}
+<span class="nfc" data-url="{{ tag_link(code) }}">
+  <button type="button" class="link nfc-write" hidden>Write NFC tag</button>
+  <button type="button" class="link nfc-copy">Copy link</button>
+  <span class="nfc-status hint" role="status" aria-live="polite"></span>
+</span>
+{%- endmacro %}
+
+{% macro tags_section(tags, kind, target_id) -%}
+<section class="card" id="tags">
+  <h2>Tags and labels{% if tags %} <span class="muted">({{ tags | length }})</span>{% endif %}</h2>
+  <p class="hint">A tag is a QR label or an NFC tag. Scanning or tapping it opens this page.</p>
+  {% if tags %}
+  <ul class="links tag-list">
+  {% for t in tags %}
+    <li>
+      <a class="tag-code" href="{{ url_for('main.tag_detail', code=t.code) }}">{{ t.code }}</a>
+      {% if t.note %}<span class="muted">{{ t.note }}</span>{% endif %}
+      <a href="{{ url_for('main.labels', codes=t.code) }}">Print label</a>
+      {{ nfc_button(t.code) }}
+    </li>
+  {% endfor %}
+  </ul>
+  {% if tags | length > 1 %}<p><a href="{{ url_for('main.labels', codes=tags | map(attribute='code') | join(',')) }}">Print all {{ tags | length }} labels</a></p>{% endif %}
+  {% endif %}
+  <form method="post" action="{{ url_for('main.tag_new') }}" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <input type="hidden" name="target_id" value="{{ target_id }}">
+    <button type="submit">Add a tag</button>
+  </form>
+  <form method="post" action="{{ url_for('main.tag_attach_by_code') }}" class="tag-attach">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <input type="hidden" name="target_id" value="{{ target_id }}">
+    <label for="tag-code-{{ kind }}-{{ target_id }}">Or attach a label you already printed, by the code under its QR code</label>
+    <div class="inline-fields">
+      <input id="tag-code-{{ kind }}-{{ target_id }}" name="code" maxlength="12" autocomplete="off"
+             autocapitalize="characters" spellcheck="false" placeholder="e.g. K7Q2XM9P">
+      <button type="submit" class="secondary">Attach</button>
+    </div>
+  </form>
+</section>
+{%- endmacro %}

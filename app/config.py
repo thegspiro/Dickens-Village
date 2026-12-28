@@ -81,6 +81,9 @@ class Config:
     trusted_proxies: int
     log_level: str
     database: DatabaseConfig
+    # The address printed in tag links (QR labels, NFC tags); None uses the
+    # address the page was opened at.
+    public_base_url: str | None = None
 
 
 def load_database_config(env: Mapping[str, str] | None = None) -> DatabaseConfig:
@@ -113,6 +116,13 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
         raise ConfigError(f"LOG_LEVEL is not a valid level: {log_level!r}")
 
+    from .tags import clean_base_url
+
+    try:
+        public_base_url = clean_base_url(_get(env, "PUBLIC_BASE_URL"))
+    except ValueError as exc:
+        raise ConfigError(f"PUBLIC_BASE_URL {exc}, e.g. https://village.example.com") from exc
+
     return Config(
         secret_key=secret_key,
         admin_username=_require(env, "ADMIN_USERNAME"),
@@ -125,4 +135,5 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         trusted_proxies=_int(env, "TRUSTED_PROXIES", 0, 0, 5),
         log_level=log_level,
         database=load_database_config(env),
+        public_base_url=public_base_url,
     )
